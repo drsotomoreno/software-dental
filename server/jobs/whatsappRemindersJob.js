@@ -1,14 +1,20 @@
 /**
- * Cron cada 15 minutos: recordatorios 48h / 23h45m e inasistencias (máx. 2 intentos).
+ * Cron cada 15 minutos: recordatorios 48h (ventana 25h–48h) / 24h
+ * (horizonte 24h o delay 23h45m tras el 48h) e inasistencias (máx. 2 intentos).
  * No toca los envíos manuales wa.me de la historia clínica.
  */
 import { hasActivePaidSubscription } from '../../shared/whatsappPackages.js'
 import { listAllSubscriptionUsers } from '../services/subscriptionAuthStore.js'
 import {
+  buildClinicContactFooter,
+  isValidWhatsappRecipient,
+  normalizeMetaRecipient,
   sendTemplateMessage,
+  sendTextMessage,
 } from '../services/metaWhatsappClient.js'
 import { withPgClient } from '../services/durableStore.js'
 import {
+  buildReminderTemplateComponents,
   canSpendReminderCredit,
   isEligibleFor24hReminder,
   isEligibleFor48hReminder,
@@ -17,7 +23,6 @@ import {
   TEMPLATE_CITA_48H,
   TEMPLATE_NO_SHOW_D1,
   TEMPLATE_NO_SHOW_WEEK,
-  templateBodyComponents,
 } from '../services/whatsappRemindersLogic.js'
 import {
   debitReminderCredit,
@@ -52,8 +57,8 @@ export async function clinicHasPaidSubscription(clinicRow, users = null) {
 
   for (const user of list) {
     const ownerId = String(user.clinicId || user.id || '')
-    const isTitular = String(user.id) === ownerId
-    if (!isTitular) continue
+    // Titular enlazado por clinicId (user.id !== clinicId) también cuenta:
+    // basta con match de clínica + suscripción paga activa.
     const matches =
       ownerId === clinicId ||
       ownerId === bare ||
@@ -88,7 +93,7 @@ async function loadDue48h(clinicId, now) {
         WHERE clinic_id::text = $1::text
           AND reminder_48h_sent_at IS NULL
           AND confirmed_by_patient = FALSE
-          AND start_time > $2::timestamptz
+          AND start_time >= ($2::timestamptz + INTERVAL '25 hours')
           AND start_time <= ($2::timestamptz + INTERVAL '48 hours')
           AND lower(COALESCE(status, 'programada')) NOT IN
               ('cancelada', 'cancelled', 'completada', 'completed', 'no_asistio', 'no_show')
@@ -109,16 +114,21 @@ async function loadDue24h(clinicId, now) {
               reminder_48h_sent_at, reminder_24h_sent_at, confirmed_by_patient
          FROM appointments
         WHERE clinic_id::text = $1::text
-          AND reminder_48h_sent_at IS NOT NULL
-          AND reminder_48h_sent_at <= ($2::timestamptz - INTERVAL '23 hours 45 minutes')
           AND reminder_24h_sent_at IS NULL
           AND confirmed_by_patient = FALSE
           AND start_time > $2::timestamptz
+          AND (
+                start_time <= ($2::timestamptz + INTERVAL '24 hours')
+             OR (
+                  reminder_48h_sent_at IS NOT NULL
+              AND reminder_48h_sent_at <= ($2::timestamptz - INTERVAL '23 hours 45 minutes')
+                )
+              )
           AND lower(COALESCE(status, 'programada')) NOT IN
               ('cancelada', 'cancelled', 'completada', 'completed', 'no_asistio', 'no_show')
           AND patient_phone IS NOT NULL
           AND btrim(patient_phone) <> ''
-        ORDER BY reminder_48h_sent_at ASC
+        ORDER BY start_time ASC
         LIMIT 50`,
       [String(clinicId), now.toISOString()],
     )
@@ -217,41 +227,93 @@ async function sendAndDebit({
   clinicId,
   toPhone,
   templateName,
-  components,
+  patientName,
+  appointmentWhen,
   paid,
   balance,
+  clinicRow,
 }) {
+  const normalizedTo = normalizeMetaRecipient(toPhone)
+  // Sin número E.164 válido: omitir y NO descontar crédito.
+  if (!isValidWhatsappRecipient(normalizedTo)) {
+    return { ok: false, code: 'INVALID_PATIENT_PHONE', skipped: true }
+  }
+
   const gate = canSpendReminderCredit({
     paidSubscription: paid,
     remindersBalance: balance,
   })
   if (!gate.ok) return { ok: false, code: gate.code }
 
-  const debit = await debitReminderCredit(clinicId)
-  if (!debit.ok) return { ok: false, code: debit.code }
+  const contactPhone = normalizeMetaRecipient(clinicRow?.whatsapp_contact_phone || '')
+  const components = buildReminderTemplateComponents({
+    patientName,
+    appointmentWhen,
+    clinicContactPhone: contactPhone || undefined,
+  })
 
+  // Enviar primero; solo debitar cuando Meta acepte y devuelva wamid.
   const sent = await sendTemplateMessage({
     clinicId,
-    toPhone,
+    toPhone: normalizedTo,
     templateName,
     languageCode: 'es',
     components,
   })
 
-  if (!sent.ok && !sent.dryRun) {
-    // Reembolso best-effort si Meta falló de verdad.
-    await withPgClient(async (client) => {
-      await client.query(
-        `UPDATE clinicas
-            SET reminders_balance = reminders_balance + 1
-          WHERE id::text = $1::text`,
-        [String(clinicId)],
-      )
-    }).catch(() => undefined)
+  if (sent.dryRun === true && sent.ok) {
+    return { ok: true, dryRun: true, reminders_balance: balance }
+  }
+
+  if (!sent.ok) {
     return { ok: false, code: 'SEND_FAILED', error: sent.error }
   }
 
-  return { ok: true, dryRun: sent.dryRun === true, reminders_balance: debit.reminders_balance }
+  const wamid = String(sent.messageId || '').trim()
+  if (!wamid || wamid.startsWith('dryrun-')) {
+    return { ok: false, code: 'SEND_FAILED_NO_WAMID', error: 'Meta no devolvió wamid.' }
+  }
+
+  const debit = await debitReminderCredit(clinicId)
+  if (!debit.ok) {
+    // Meta ya aceptó el envío: marcar ok para no reenviar; el saldo quedó en 0.
+    console.warn(LOG, 'Meta aceptó envío pero no se pudo debitar', {
+      clinicId,
+      messageId: wamid,
+      code: debit.code,
+    })
+    return {
+      ok: true,
+      dryRun: false,
+      messageId: wamid,
+      reminders_balance: 0,
+      debitFailed: true,
+    }
+  }
+
+  // Tras la plantilla (abre ventana 24h): nombre + https://wa.me/<telefono> en texto.
+  // No altera el conteo de variables HSM; no descuenta otro crédito.
+  const footer = buildClinicContactFooter({
+    clinicName: clinicRow?.nombre,
+    contactPhone: contactPhone || undefined,
+  })
+  if (footer) {
+    void sendTextMessage({
+      clinicId,
+      toPhone: normalizedTo,
+      body: footer,
+      appendClinicFooter: false,
+    }).catch(() => undefined)
+  }
+
+  return {
+    ok: true,
+    dryRun: false,
+    messageId: wamid,
+    source: sent.source || null,
+    fellBackFromClinic: sent.fellBackFromClinic === true,
+    reminders_balance: debit.reminders_balance,
+  }
 }
 
 /**
@@ -281,12 +343,11 @@ export async function processClinicReminders(clinicRow, { now = new Date(), user
       clinicId: clinicRow.id,
       toPhone: appt.patient_phone,
       templateName: TEMPLATE_CITA_48H,
-      components: templateBodyComponents([
-        appt.patient_name || 'paciente',
-        formatAppointmentWhen(appt.start_time),
-      ]),
+      patientName: appt.patient_name || 'paciente',
+      appointmentWhen: formatAppointmentWhen(appt.start_time),
       paid,
       balance,
+      clinicRow,
     })
     if (!result.ok) {
       summary.skipped += 1
@@ -305,12 +366,11 @@ export async function processClinicReminders(clinicRow, { now = new Date(), user
       clinicId: clinicRow.id,
       toPhone: appt.patient_phone,
       templateName: TEMPLATE_CITA_24H,
-      components: templateBodyComponents([
-        appt.patient_name || 'paciente',
-        formatAppointmentWhen(appt.start_time),
-      ]),
+      patientName: appt.patient_name || 'paciente',
+      appointmentWhen: formatAppointmentWhen(appt.start_time),
       paid,
       balance,
+      clinicRow,
     })
     if (!result.ok) {
       summary.skipped += 1
@@ -340,7 +400,7 @@ export async function processClinicReminders(clinicRow, { now = new Date(), user
       continue
     }
 
-    if (!followup.patient_phone) {
+    if (!isValidWhatsappRecipient(followup.patient_phone)) {
       summary.skipped += 1
       continue
     }
@@ -351,12 +411,11 @@ export async function processClinicReminders(clinicRow, { now = new Date(), user
       clinicId: clinicRow.id,
       toPhone: followup.patient_phone,
       templateName,
-      components: templateBodyComponents([
-        followup.patient_name || 'paciente',
-        formatAppointmentWhen(followup.start_time),
-      ]),
+      patientName: followup.patient_name || 'paciente',
+      appointmentWhen: formatAppointmentWhen(followup.start_time),
       paid,
       balance,
+      clinicRow,
     })
     if (!result.ok) {
       summary.skipped += 1
