@@ -21,6 +21,7 @@ import type {
 } from './kioskTypes'
 import { useKioskWakeLock } from './useKioskWakeLock'
 import { MIN_SIGNATURE_STROKES } from '@/types/signature'
+import { normalizeBirthDate, splitFullName } from '../../shared/patientIdentity.js'
 
 const SUCCESS_HOLD_MS = 3000
 /** Sin interacción tras recibir una acción → alerta «¿Sigue ahí?» */
@@ -489,13 +490,14 @@ export default function KioskApp() {
   const intakeDefaults = useMemo(() => {
     const form = (active?.payload?.formData || {}) as Record<string, unknown>
     const datos = (form.datosBasicos || form) as Record<string, unknown>
+    const names = splitFullName(datos.firstName, datos.lastName)
     return {
-      firstName: String(datos.firstName || ''),
-      lastName: String(datos.lastName || ''),
+      firstName: names.firstName,
+      lastName: names.lastName,
       documentType: (String(datos.documentType || 'CC') as 'CC') || 'CC',
       documentNumber: String(datos.documentNumber || ''),
       phone: String(datos.phone || ''),
-      birthDate: String(datos.birthDate || ''),
+      birthDate: normalizeBirthDate(datos.birthDate),
       email: String(datos.email || ''),
       patientIsMinor: form.esMenorDeEdad === true || datos.esMenorDeEdad === true ? 'si' : null,
       guardianName: String(form.guardianName || datos.guardianName || ''),

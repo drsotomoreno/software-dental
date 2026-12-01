@@ -381,6 +381,7 @@ export async function readOrMigratePatientChart(input) {
     input?.patientSyncId,
     input?.localId,
     input?.documentNumber,
+    input?.kioskOriginId,
     input?.routeId,
   ])
   let row = null
@@ -413,6 +414,7 @@ export async function readOrMigratePatientChart(input) {
       patientSyncId: input?.patientSyncId,
       localId: input?.localId,
       documentNumber: input?.documentNumber,
+      kioskOriginId: input?.kioskOriginId,
       routeId: input?.routeId,
     },
   )

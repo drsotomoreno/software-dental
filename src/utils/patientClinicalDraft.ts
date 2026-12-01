@@ -31,7 +31,9 @@ import {
   preserveEvolutionWorkflowStatus,
   preservePopulatedClinicalSections,
   shouldPersistClinicalDraft,
+  treatmentPlanHasContent,
 } from '../../shared/clinicalRecordGuard.js'
+import { isCanonicalUuid, isKioskOriginId, pickNewestConsistentDraft } from '../../shared/patientIdentity.js'
 import { preferGeneralBudgetSections } from '../../shared/clinicalBudgetMerge.js'
 import { mergeClinicalPaymentSections } from '../../shared/paymentControlMerge.js'
 import {
@@ -261,6 +263,9 @@ export async function resolveCanonicalDraftPatientId(patientRouteId: string): Pr
   canonicalId: string
   patientSyncId: string
   aliases: string[]
+  documentNumber: string
+  kioskOriginId: string
+  clinicalRecordId: string
 }> {
   const routeKey = toPatientForeignKey(patientRouteId)
   const patient = await getPatientByRouteId(routeKey)
@@ -272,8 +277,12 @@ export async function resolveCanonicalDraftPatientId(patientRouteId: string): Pr
         ? routeKey
         : ''
   const documentNumber = String(patient?.documentNumber || '').trim()
-  const canonicalId = syncId || numericId || routeKey
-  const aliases = [routeKey, syncId, numericId, documentNumber]
+  const kioskOriginId = String(
+    patient?.kioskOriginId || (isKioskOriginId(syncId) ? syncId : ''),
+  ).trim()
+  const canonicalSyncId = isCanonicalUuid(syncId) ? syncId : ''
+  const canonicalId = canonicalSyncId || syncId || numericId || routeKey
+  const aliases = [routeKey, syncId, numericId, documentNumber, kioskOriginId, canonicalSyncId]
   if (documentNumber) {
     const twins = await db.patients
       .filter((row) => String(row.documentNumber || '').trim() === documentNumber)
@@ -282,11 +291,16 @@ export async function resolveCanonicalDraftPatientId(patientRouteId: string): Pr
       if (twin.id != null) aliases.push(String(twin.id))
       const twinSync = String(twin.syncId || '').trim()
       if (twinSync) aliases.push(twinSync)
+      const twinOrigin = String(twin.kioskOriginId || '').trim()
+      if (twinOrigin) aliases.push(twinOrigin)
     }
   }
   return {
     canonicalId,
-    patientSyncId: syncId || canonicalId,
+    patientSyncId: canonicalSyncId || syncId || canonicalId,
+    documentNumber,
+    kioskOriginId,
+    clinicalRecordId: canonicalSyncId || syncId || canonicalId,
     aliases: [...new Set(aliases.filter(Boolean))],
   }
 }
@@ -316,10 +330,23 @@ function mergeClinicalForms(
   if (!right) return left
   const anamnesis =
     formRichness(left.anamnesis) >= formRichness(right.anamnesis) ? left.anamnesis : right.anamnesis
+  const treatmentPlan = treatmentPlanHasContent(right.treatmentPlan)
+    ? right.treatmentPlan
+    : treatmentPlanHasContent(left.treatmentPlan)
+      ? left.treatmentPlan
+      : right.treatmentPlan ?? left.treatmentPlan
+  const diagnoses =
+    Array.isArray(right.diagnoses) && right.diagnoses.length > 0
+      ? right.diagnoses
+      : Array.isArray(left.diagnoses) && left.diagnoses.length > 0
+        ? left.diagnoses
+        : right.diagnoses ?? left.diagnoses
   return {
     ...left,
     ...right,
     anamnesis,
+    treatmentPlan,
+    diagnoses,
     ...preferGeneralBudgetSections(left, right),
     ...mergeClinicalPaymentSections(left, right),
     ...preferSpecialtyBudgets(left, right),
@@ -363,6 +390,7 @@ async function mergeDuplicateDraftRows(
   canonicalId: string,
   patientSyncId: string,
   aliases: string[],
+  identity?: { documentNumber?: string; kioskOriginId?: string; clinicalRecordId?: string },
 ): Promise<PatientClinicalDraft | undefined> {
   const rows: PatientClinicalDraft[] = []
   for (const key of aliases) {
@@ -371,19 +399,17 @@ async function mergeDuplicateDraftRows(
   }
   if (rows.length === 0) return undefined
 
-  rows.sort((a, b) => {
-    const revDiff = (Number(b.clinicalRevision) || 0) - (Number(a.clinicalRevision) || 0)
-    if (revDiff !== 0) return revDiff
-    return String(b.clinicalUpdatedAt || b.updatedAt || '').localeCompare(
-      String(a.clinicalUpdatedAt || a.updatedAt || ''),
-    )
-  })
-  let merged = rows[0]
-  for (const row of rows.slice(1)) merged = mergeDraftPair(merged, row)
+  const richest = pickNewestConsistentDraft(rows)
+  const ordered = richest ? [richest, ...rows.filter((row) => row !== richest)] : rows
+  let merged = ordered[0]
+  for (const row of ordered.slice(1)) merged = mergeDraftPair(merged, row)
   const winner: PatientClinicalDraft = {
     ...merged,
     patientId: canonicalId,
     patientSyncId: patientSyncId || merged.patientSyncId,
+    clinicalRecordId: identity?.clinicalRecordId || patientSyncId || merged.clinicalRecordId,
+    documentNumber: identity?.documentNumber || merged.documentNumber,
+    kioskOriginId: identity?.kioskOriginId || merged.kioskOriginId,
   }
 
   if (winner.patientId !== rows[0].patientId || rows.length > 1) {
@@ -400,9 +426,13 @@ async function mergeDuplicateDraftRows(
 export async function getPatientClinicalDraft(
   patientRouteId: string,
 ): Promise<PatientClinicalDraft | undefined> {
-  const { canonicalId, patientSyncId, aliases } =
+  const { canonicalId, patientSyncId, aliases, documentNumber, kioskOriginId, clinicalRecordId } =
     await resolveCanonicalDraftPatientId(patientRouteId)
-  return mergeDuplicateDraftRows(canonicalId, patientSyncId, aliases)
+  return mergeDuplicateDraftRows(canonicalId, patientSyncId, aliases, {
+    documentNumber,
+    kioskOriginId,
+    clinicalRecordId,
+  })
 }
 
 /**
@@ -496,9 +526,13 @@ async function persistDraftRow(
   },
   options?: { source?: ClinicalAuditSource; previousForm?: unknown },
 ): Promise<ClinicalDraftSaveResult> {
-  const { canonicalId, patientSyncId, aliases } =
+  const { canonicalId, patientSyncId, aliases, documentNumber, kioskOriginId, clinicalRecordId } =
     await resolveCanonicalDraftPatientId(patientRouteId)
-  const existing = await mergeDuplicateDraftRows(canonicalId, patientSyncId, aliases)
+  const existing = await mergeDuplicateDraftRows(canonicalId, patientSyncId, aliases, {
+    documentNumber,
+    kioskOriginId,
+    clinicalRecordId,
+  })
   const now = new Date().toISOString()
   const livingForm =
     patch.clinicalDraft ??
@@ -512,6 +546,9 @@ async function persistDraftRow(
   const next: PatientClinicalDraft = {
     patientId: canonicalId,
     patientSyncId,
+    clinicalRecordId: clinicalRecordId || patientSyncId,
+    documentNumber: documentNumber || existing?.documentNumber,
+    kioskOriginId: kioskOriginId || existing?.kioskOriginId,
     evolutionNotes: patch.evolutionNotes ?? existing?.evolutionNotes ?? [],
     valuationDraft:
       patch.valuationDraft !== undefined

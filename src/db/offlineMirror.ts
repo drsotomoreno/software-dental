@@ -1,4 +1,5 @@
 import { db } from '@/db/database'
+import { isCanonicalUuid, isKioskOriginId } from '../../shared/patientIdentity.js'
 import { isApplyingRemotePull, isClinicalSyncSuppressed } from '@/services/clinicalSyncState'
 import type {
   OfflineClinica,
@@ -33,6 +34,24 @@ export async function guardarLocalYEncolar(
   operacion: OfflineSyncOperacion = 'INSERT',
 ): Promise<void> {
   assertMirrorTable(tabla)
+  if (tabla === 'pacientes') {
+    const syncId = String(datos.sync_id || datos.syncId || '').trim()
+    const canonical = String(datos.canonical_sync_id || datos.patientSyncId || datos.clinicalRecordId || '').trim()
+    const origin = String(datos.kiosk_origin_id || datos.kioskOriginId || '').trim()
+    if (isKioskOriginId(syncId) && isCanonicalUuid(canonical)) {
+      datos = {
+        ...datos,
+        id: canonical,
+        sync_id: canonical,
+        kiosk_origin_id: origin || syncId,
+      }
+    } else if (isKioskOriginId(syncId) || isKioskOriginId(String(datos.id || ''))) {
+      datos = {
+        ...datos,
+        kiosk_origin_id: origin || syncId || String(datos.id || ''),
+      }
+    }
+  }
   if (!datos?.id) {
     throw new Error('guardarLocalYEncolar requiere datos.id')
   }

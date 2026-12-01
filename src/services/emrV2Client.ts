@@ -17,6 +17,7 @@ import {
   anamnesisHasContent,
   stomatologicalExamHasContent,
 } from '../../shared/clinicalRecordGuard.js'
+import { isKioskOriginId, isSyntheticSyncDocument } from '../../shared/patientIdentity.js'
 
 export const EMR_V2_PATIENT_UPDATED = 'emr:v2:patient-updated'
 
@@ -179,6 +180,18 @@ export async function fetchPatientChartV2(
     }
     if (!response.ok) {
       return { ok: false, status: response.status, error: body.error || 'Error al leer chart v2' }
+    }
+    const ghostDocument = String(body.patient?.numero_documento || '')
+    const ghostLegacy = String(body.patient?.legacy_sync_id || '')
+    if (
+      isSyntheticSyncDocument(ghostDocument) &&
+      (isKioskOriginId(ghostLegacy) || isKioskOriginId(key) || /kiosk-/i.test(ghostDocument))
+    ) {
+      return {
+        ok: false,
+        status: 409,
+        error: 'La ruta de kiosco apunta a un paciente fantasma. Se usa la ficha canónica.',
+      }
     }
 
     const syncId = String(body.patient?.legacy_sync_id || key).trim()

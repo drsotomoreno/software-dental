@@ -154,6 +154,7 @@ router.get('/patients/:idOrSyncId/chart', async (req, res) => {
       actor: actorFromAuth(auth),
       documentNumber: String(query.documentNumber || '').trim(),
       localId: String(query.localId || '').trim(),
+      kioskOriginId: String(query.kioskOriginId || '').trim(),
     })
     if (!result.ok) {
       sendJson(res, result.status || 404, {

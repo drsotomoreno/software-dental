@@ -36,6 +36,33 @@ export async function appendClinicalAuditLog(input: {
       ? (input.nextForm as Record<string, unknown>)
       : null
 
+  const anamnesis =
+    nextForm?.anamnesis && typeof nextForm.anamnesis === 'object'
+      ? (nextForm.anamnesis as Record<string, unknown>)
+      : {}
+  const chief = String(anamnesis.chiefComplaint || '').trim().slice(0, 160)
+  const planLabels = Array.isArray(nextForm?.treatmentPlan)
+    ? nextForm.treatmentPlan
+        .map((item) => String((item as { procedure?: string })?.procedure || '').trim())
+        .filter(Boolean)
+        .slice(0, 6)
+    : []
+  const diagnosisCount = Array.isArray(nextForm?.diagnoses) ? nextForm.diagnoses.length : 0
+  const allergies =
+    anamnesis.allergies && typeof anamnesis.allergies === 'object'
+      ? (anamnesis.allergies as Record<string, unknown>)
+      : {}
+  const actorOrigin = String(auth?.user?.email || input.source || 'local')
+  const changeSummary = [
+    `origen: ${actorOrigin}`,
+    changedSections.length ? `secciones: ${changedSections.join(', ')}` : 'sin cambio de sección',
+    chief ? `motivo: ${chief}` : '',
+    planLabels.length ? `plan: ${planLabels.join('; ')}` : '',
+    diagnosisCount ? `diagnósticos: ${diagnosisCount}` : '',
+  ]
+    .filter(Boolean)
+    .join(' · ')
+
   const entry: ClinicalAuditLogEntry = {
     id: generateId(),
     patientSyncId,
@@ -46,6 +73,14 @@ export async function appendClinicalAuditLog(input: {
     contentHash: String(input.contentHash || ''),
     changedSections,
     source: input.source,
+    actorOrigin,
+    changeSummary,
+    valuationSnapshot: {
+      chiefComplaint: chief,
+      diagnosisCount,
+      planLabels,
+      allergyReported: Boolean(String(allergies.medications || '').trim()) || anamnesis.allergiesNoReporta === false,
+    },
     createdAt: new Date().toISOString(),
     ...(planOrBudgetTouched
       ? {

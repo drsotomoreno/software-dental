@@ -35,6 +35,7 @@ import {
   isSignedClinicalDocument,
   shouldReplaceClinicalDocument,
 } from '../../shared/clinicalRecordGuard.js'
+import { isCanonicalUuid, isKioskOriginId } from '../../shared/patientIdentity.js'
 import { withMergedClinicalPayments } from '../../shared/paymentControlMerge.js'
 
 function paymentFingerprint(form: {
@@ -268,6 +269,17 @@ async function resolveLocalPatientId(payload: Record<string, unknown>): Promise<
 /** Clave de historia, borrador y bitácora: UUID del paciente, no el id numérico de Dexie. */
 async function resolveCanonicalChartKey(payload: Record<string, unknown>): Promise<string | undefined> {
   const explicit = String(payload.patientSyncId ?? '').trim()
+  const origin = String(payload.kioskOriginId || payload.patientId || '').trim()
+  if (isCanonicalUuid(explicit)) return explicit
+  if (isKioskOriginId(explicit) || isKioskOriginId(origin)) {
+    const kioskId = isKioskOriginId(explicit) ? explicit : origin
+    const byOrigin =
+      (await db.patients.where('syncId').equals(kioskId).first()) ||
+      (await db.patients.filter((row) => String(row.kioskOriginId || '') === kioskId).first())
+    const linked = String(byOrigin?.syncId || '').trim()
+    if (isCanonicalUuid(linked)) return linked
+    if (explicit && !/^\d+$/.test(explicit)) return explicit
+  }
   if (explicit && !/^\d+$/.test(explicit)) return explicit
   const localId = explicit || (await resolveLocalPatientId(payload))
   if (!localId) return undefined
@@ -571,14 +583,19 @@ async function mergeDrafts(records: ClinicalSyncRecord[]): Promise<boolean> {
     const canonicalId = (await resolveCanonicalChartKey(payload)) || syncId || localNumericId
     if (!canonicalId) continue
     const remoteUpdatedAt = remote.updatedAt || String(payload.updatedAt || '')
+    const originKey = String(payload.kioskOriginId || payload.patientId || '').trim()
     const local =
       (await db.patientClinicalDrafts.get(canonicalId)) ||
       (localNumericId ? await db.patientClinicalDrafts.get(localNumericId) : undefined) ||
-      (syncId ? await db.patientClinicalDrafts.get(syncId) : undefined)
+      (syncId ? await db.patientClinicalDrafts.get(syncId) : undefined) ||
+      (originKey ? await db.patientClinicalDrafts.get(originKey) : undefined)
     const next: PatientClinicalDraft = {
       ...(payload as unknown as PatientClinicalDraft),
       patientId: canonicalId,
       patientSyncId: syncId || local?.patientSyncId || canonicalId,
+      clinicalRecordId: String(payload.clinicalRecordId || syncId || canonicalId),
+      documentNumber: String(payload.documentNumber || local?.documentNumber || '') || undefined,
+      kioskOriginId: String(payload.kioskOriginId || local?.kioskOriginId || '') || undefined,
       updatedAt: remoteUpdatedAt || new Date().toISOString(),
     }
     const remoteRecord = { ...remote, payload: next, updatedAt: next.updatedAt }

@@ -25,6 +25,7 @@ export function patientIdentityKeys(patient: {
   id?: string | number | null
   syncId?: string | null
   documentNumber?: string | null
+  kioskOriginId?: string | null
   legacyNumericIds?: Array<string | number> | null
 } | null | undefined): string[] {
   if (!patient) return []
@@ -34,6 +35,8 @@ export function patientIdentityKeys(patient: {
   if (syncId) keys.push(syncId)
   const documentNumber = String(patient.documentNumber ?? '').trim()
   if (documentNumber) keys.push(documentNumber)
+  const kioskOriginId = String(patient.kioskOriginId ?? '').trim()
+  if (kioskOriginId) keys.push(kioskOriginId)
   for (const legacy of patient.legacyNumericIds ?? []) {
     const value = String(legacy ?? '').trim()
     if (value) keys.push(value)
@@ -67,6 +70,7 @@ export async function getPatientByRouteId(routeId: string): Promise<Patient | nu
       (await db.patients
         .filter((row) => {
           if (String(row.documentNumber || '').trim() === needle) return true
+          if (String(row.kioskOriginId || '').trim() === needle) return true
           const legacy = Array.isArray(row.legacyNumericIds) ? row.legacyNumericIds : []
           return legacy.map(String).includes(needle)
         })

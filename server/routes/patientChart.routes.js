@@ -75,6 +75,7 @@ router.get('/:idOrSyncId/chart', async (req, res) => {
     const patientSyncId = String(query.patientSyncId || '').trim()
     const localId = String(query.localId || '').trim()
     const documentNumber = String(query.documentNumber || '').trim()
+    const kioskOriginId = String(query.kioskOriginId || '').trim()
     if (!routeId && !patientSyncId && !localId && !documentNumber) {
       sendJson(res, 400, { success: false, ok: false, error: 'Falta el identificador del paciente.' })
       return
@@ -86,6 +87,7 @@ router.get('/:idOrSyncId/chart', async (req, res) => {
       patientSyncId: patientSyncId || routeId,
       localId,
       documentNumber,
+      kioskOriginId,
       updatedBy: String(auth.session?.user?.email || '').trim(),
     })
     if (!chart) {

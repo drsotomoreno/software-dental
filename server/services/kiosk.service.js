@@ -5,6 +5,7 @@ import { fileURLToPath } from 'node:url'
 import { withPgClient } from './durableStore.js'
 import { splitSqlStatements } from './consultasRepository.js'
 import { pushClinicSnapshot } from './clinicalSyncStore.js'
+import { isCanonicalUuid, normalizeBirthDate } from '../../shared/patientIdentity.js'
 
 const MIGRATION_FILE = join(
   dirname(fileURLToPath(import.meta.url)),
@@ -38,16 +39,26 @@ export async function ensureKioskPatientsSchema() {
   return schemaReady
 }
 
-function buildPatientPayload({ clinicId, syncId, datosBasicos, anamnesis, now }) {
+function buildPatientPayload({
+  clinicId,
+  syncId,
+  kioskOriginId,
+  datosBasicos,
+  anamnesis,
+  now,
+}) {
+  const birthDate = normalizeBirthDate(datosBasicos.birthDate)
   return {
     syncId,
+    kioskOriginId,
+    clinicalRecordId: syncId,
     clinicId,
     documentType: datosBasicos.documentType,
     documentNumber: datosBasicos.documentNumber,
     firstName: datosBasicos.firstName,
     lastName: datosBasicos.lastName,
     phone: datosBasicos.phone || '',
-    birthDate: '',
+    birthDate,
     gender: 'O',
     phase: 'VALORACION_RAPIDA',
     valuationOnly: true,
@@ -56,6 +67,52 @@ function buildPatientPayload({ clinicId, syncId, datosBasicos, anamnesis, now })
     source: 'kiosk',
     kioskIntake: true,
     anamnesis: anamnesis || {},
+  }
+}
+
+/**
+ * Si la cédula ya tiene ficha UUID, el kiosco no publica una segunda persona.
+ * La fila SQL `patients` conserva el id de tableta como rastro histórico.
+ */
+async function findCanonicalPatientSyncId(clinicId, documentNumber) {
+  const clinic = String(clinicId || '').trim()
+  const document = String(documentNumber || '').trim()
+  if (!clinic || !document) return ''
+  try {
+    return await withPgClient(async (client) => {
+      const chart = await client.query(
+        `SELECT patient_sync_id
+           FROM patient_clinical_charts
+          WHERE clinica_id = $1::text
+            AND document_number = $2::text
+            AND patient_sync_id !~ '^kiosk-'
+          ORDER BY clinical_revision DESC NULLS LAST
+          LIMIT 1`,
+        [clinic, document],
+      )
+      const chartId = String(chart.rows[0]?.patient_sync_id || '').trim()
+      if (isCanonicalUuid(chartId)) return chartId
+
+      const emr = await client.query(
+        `SELECT legacy_sync_id
+           FROM emr_v2_patients
+          WHERE clinica_id = $1::text
+            AND numero_documento = $2::text
+            AND legacy_sync_id !~ '^kiosk-'
+            AND numero_documento !~ '^SYNC-'
+          ORDER BY updated_at DESC
+          LIMIT 1`,
+        [clinic, document],
+      )
+      const legacy = String(emr.rows[0]?.legacy_sync_id || '').trim()
+      return isCanonicalUuid(legacy) ? legacy : ''
+    })
+  } catch (error) {
+    console.error(
+      '[Kiosco] No se pudo resolver la ficha canónica:',
+      error instanceof Error ? error.message : error,
+    )
+    return ''
   }
 }
 
@@ -75,7 +132,13 @@ export async function saveKioskIntake({ clinicId, datosBasicos, anamnesis, signa
   await ensureKioskPatientsSchema()
 
   const id = randomUUID()
-  const syncId = `kiosk-${id}`
+  const kioskOriginId = `kiosk-${id}`
+  const birthDate = normalizeBirthDate(datosBasicos?.birthDate)
+  const canonicalSyncId = await findCanonicalPatientSyncId(
+    canonicalClinicId,
+    datosBasicos?.documentNumber,
+  )
+  const publishedSyncId = canonicalSyncId || kioskOriginId
   const now = new Date().toISOString()
   const anamnesisBase = anamnesis && typeof anamnesis === 'object' ? anamnesis : {}
   const guardianName = String(datosBasicos?.guardianName || '').trim()
@@ -95,7 +158,7 @@ export async function saveKioskIntake({ clinicId, datosBasicos, anamnesis, signa
     const { rows } = await client.query(SQL_INSERT_PATIENT, [
       id,
       canonicalClinicId,
-      syncId,
+      kioskOriginId,
       datosBasicos.documentType,
       datosBasicos.documentNumber,
       datosBasicos.firstName,
@@ -109,8 +172,9 @@ export async function saveKioskIntake({ clinicId, datosBasicos, anamnesis, signa
 
   const patientPayload = buildPatientPayload({
     clinicId: canonicalClinicId,
-    syncId,
-    datosBasicos,
+    syncId: publishedSyncId,
+    kioskOriginId,
+    datosBasicos: { ...datosBasicos, birthDate },
     anamnesis: anamnesisJson,
     now,
   })
@@ -120,7 +184,7 @@ export async function saveKioskIntake({ clinicId, datosBasicos, anamnesis, signa
   void pushClinicSnapshot(canonicalClinicId, {
     patients: [
       {
-        syncId,
+        syncId: publishedSyncId,
         clinicId: canonicalClinicId,
         updatedAt: now,
         payload: patientPayload,
@@ -135,8 +199,10 @@ export async function saveKioskIntake({ clinicId, datosBasicos, anamnesis, signa
 
   return {
     id: row.id,
-    syncId: row.sync_id,
+    syncId: publishedSyncId,
+    kioskOriginId,
     clinicId: row.clinic_id,
     createdAt: row.created_at,
+    birthDate,
   }
 }

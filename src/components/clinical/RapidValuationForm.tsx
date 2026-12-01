@@ -15,6 +15,7 @@ import { PresupuestoRapido } from './PresupuestoRapido'
 import type { OdontogramData } from '@/types/odontogram'
 import type { BudgetLineItem } from '@/types/clinicalRecord'
 import { clinicalFormHasContent } from '../../../shared/clinicalRecordGuard.js'
+import { shouldAdoptIncomingValuation } from '../../../shared/patientIdentity.js'
 import { normalizeAnamnesis } from '@/types/anamnesis'
 
 interface RapidValuationFormProps {
@@ -64,6 +65,7 @@ export function RapidValuationForm({
   const onChangeRef = useRef(onChange)
   const formRef = useRef(form)
   const loadedPatientKeyRef = useRef<string | null>(null)
+  const lastAppliedRef = useRef<ClinicalRecordFormData | null>(null)
   formRef.current = form
   onChangeRef.current = onChange
 
@@ -80,14 +82,17 @@ export function RapidValuationForm({
   useEffect(() => {
     if (!initialData) return
     const samePatient = loadedPatientKeyRef.current === patientKey
-    const recoverBlankForm =
+    const dirty =
       samePatient &&
-      !clinicalFormHasContent(formRef.current) &&
-      clinicalFormHasContent(initialData)
-    if (samePatient && !recoverBlankForm) return
+      lastAppliedRef.current != null &&
+      formRef.current !== lastAppliedRef.current
+    const adopt =
+      !samePatient || shouldAdoptIncomingValuation(formRef.current, initialData, dirty)
+    if (!adopt) return
 
     loadedPatientKeyRef.current = patientKey
     const next = buildForm(initialData)
+    lastAppliedRef.current = next
     setForm(next)
     if (clinicalFormHasContent(next)) {
       onChangeRef.current(next)

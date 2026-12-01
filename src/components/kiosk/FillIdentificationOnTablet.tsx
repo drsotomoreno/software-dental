@@ -3,6 +3,7 @@ import { Tablet } from 'lucide-react'
 import type { DocumentType, KioskIntakeSignature, PatientFormData } from '@/types/patient'
 import type { Anamnesis } from '@/types/anamnesis'
 import { esMenorDeEdad } from '@/utils/patientMinorAge'
+import { normalizeBirthDate, splitFullName } from '../../../shared/patientIdentity.js'
 import {
   emitKioskTriggerAction,
   getClinicKioskSocket,
@@ -91,8 +92,12 @@ export function FillIdentificationOnTablet({
       const anamnesis = asRecord(event.formData?.anamnesis)
       if (!datos) return
 
-      const firstName = String(datos.firstName || current.firstName || '').trim()
-      const lastName = String(datos.lastName || current.lastName || '').trim()
+      const names = splitFullName(
+        datos.firstName || current.firstName || '',
+        datos.lastName || current.lastName || '',
+      )
+      const firstName = names.firstName
+      const lastName = names.lastName
       const documentNumber = String(datos.documentNumber || current.documentNumber || '').trim()
       const guardianName = String(datos.guardianName || '').trim()
       const guardianDocument = String(datos.guardianDocument || '').trim()
@@ -114,7 +119,7 @@ export function FillIdentificationOnTablet({
         lastName: lastName || current.lastName,
         documentType: asDocumentType(datos.documentType, current.documentType),
         documentNumber: documentNumber || current.documentNumber,
-        birthDate: String(datos.birthDate || current.birthDate || ''),
+        birthDate: normalizeBirthDate(datos.birthDate || current.birthDate || ''),
         phone: String(datos.phone || current.phone || '').trim(),
         email: String(datos.email || current.email || '').trim(),
         companionName: minor && guardianName ? guardianName : current.companionName,

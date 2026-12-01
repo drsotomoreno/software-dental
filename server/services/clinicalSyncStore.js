@@ -22,6 +22,12 @@ import { clinicKeyInScope } from '../../shared/clinicalSyncScope.js'
 import { mergeSyncedRecordNonDestructive } from '../../shared/clinicalSyncMerge.js'
 import { deliverAgendaList, mergeAgendaServerRecord } from '../../shared/agendaAppointmentMerge.js'
 import { omitHeavyClinicalDraftForms } from '../../shared/clinicalSyncHeavyPayload.js'
+import {
+  isCanonicalUuid,
+  isKioskOriginId,
+  linkPatientSyncIdentity,
+  pickNewestConsistentDraft,
+} from '../../shared/patientIdentity.js'
 import { stripListingHeavyStrings } from '../../shared/clinicalInlineMedia.js'
 import {
   assertClinicalArrayLimits,
@@ -1192,6 +1198,8 @@ function normalizeNeedles(patientSyncId, hints = {}) {
     hints.patientSyncId,
     hints.localId,
     hints.documentNumber,
+    hints.kioskOriginId,
+    hints.clinicalRecordId,
     hints.routeId,
   ]
   return [...new Set(values.map((value) => String(value || '').trim()).filter(Boolean))]
@@ -1209,6 +1217,8 @@ function payloadIdentityValues(record) {
     payload.documentNumber,
     payload.cedula,
     payload.numeroDocumento,
+    payload.kioskOriginId,
+    payload.clinicalRecordId,
   ]
     .map((value) => String(value || '').trim())
     .filter(Boolean)
@@ -1254,10 +1264,56 @@ function preferPatientSyncId(ids) {
 }
 
 function findDraftForNeedles(clinic, needles) {
-  for (const record of Object.values(clinic?.drafts || {})) {
-    if (recordMatchesNeedles(record, needles)) return record
+  const matches = Object.values(clinic?.drafts || {}).filter((record) =>
+    recordMatchesNeedles(record, needles),
+  )
+  return pickNewestConsistentDraft(matches)
+}
+
+function stampChartIdentity(clinic, needles, draft) {
+  let canonical = ''
+  let origin = ''
+  let documentNumber = ''
+  for (const record of Object.values(clinic?.patients || {})) {
+    if (!recordMatchesNeedles(record, needles)) continue
+    const payload = record?.payload && typeof record.payload === 'object' ? record.payload : {}
+    for (const value of [record?.syncId, payload.syncId, payload.patientSyncId, payload.clinicalRecordId]) {
+      const id = String(value || '').trim()
+      if (isCanonicalUuid(id)) canonical = canonical || id
+      if (isKioskOriginId(id)) origin = origin || id
+    }
+    if (isKioskOriginId(payload.kioskOriginId)) origin = origin || String(payload.kioskOriginId).trim()
+    documentNumber = documentNumber || String(payload.documentNumber || payload.cedula || '').trim()
   }
-  return null
+  const draftPayload = draft?.payload && typeof draft.payload === 'object' ? draft.payload : {}
+  if (isCanonicalUuid(draftPayload.patientSyncId)) canonical = canonical || String(draftPayload.patientSyncId).trim()
+  if (isCanonicalUuid(draftPayload.clinicalRecordId)) {
+    canonical = canonical || String(draftPayload.clinicalRecordId).trim()
+  }
+  if (isKioskOriginId(draftPayload.kioskOriginId)) origin = origin || String(draftPayload.kioskOriginId).trim()
+  if (isKioskOriginId(draftPayload.patientId)) origin = origin || String(draftPayload.patientId).trim()
+  documentNumber = documentNumber || String(draftPayload.documentNumber || '').trim()
+  const linked = linkPatientSyncIdentity(canonical, origin, origin)
+  const patientSyncId = linked.syncId || preferPatientSyncId(needles)
+  const stampedDraft = draft
+    ? {
+        ...draft,
+        payload: {
+          ...draftPayload,
+          patientSyncId,
+          clinicalRecordId: patientSyncId,
+          kioskOriginId: linked.kioskOriginId || draftPayload.kioskOriginId || null,
+          documentNumber: documentNumber || draftPayload.documentNumber || null,
+        },
+      }
+    : null
+  return {
+    patientSyncId,
+    documentNumber,
+    kioskOriginId: linked.kioskOriginId || '',
+    clinicalRecordId: patientSyncId,
+    draft: stampedDraft,
+  }
 }
 
 function chartIdentityFromClinic(clinic, needles) {
@@ -1313,10 +1369,15 @@ export async function pullPatientChart(clinicId, patientSyncId, aliasIds = [], h
       (record) => record && recordMatchesNeedles(record, expanded),
     )
   const identity = chartIdentityFromClinic(clinic, expanded)
+  const stamped = stampChartIdentity(clinic, expanded, draft)
+  const deliveredDraft = stamped.draft ? deliverSinglePatientRecord(stamped.draft) : null
   return {
     ...identity,
-    patientSyncId: identity.patientSyncId || preferPatientSyncId(expanded),
-    draft: draft ? deliverSinglePatientRecord(draft) : null,
+    patientSyncId: stamped.patientSyncId || identity.patientSyncId || preferPatientSyncId(expanded),
+    documentNumber: stamped.documentNumber || identity.documentNumber,
+    kioskOriginId: stamped.kioskOriginId || null,
+    clinicalRecordId: stamped.clinicalRecordId || stamped.patientSyncId,
+    draft: deliveredDraft,
     clinicalRecords: clinic ? pick('clinicalRecords').map((record) => deliverSinglePatientRecord(record)) : [],
     odontograms: clinic ? pick('odontograms') : [],
     diagnosticAids: clinic ? pick('diagnosticAids').map((record) => lightweightDiagnosticAidRecord(record)).filter(Boolean) : [],
@@ -1329,6 +1390,8 @@ export async function pullPatientChart(clinicId, patientSyncId, aliasIds = [], h
  * options.slim / includeBlobs===false → pacientes, citas y metadatos de exámenes.
  * Esos metadatos son livianos (sin base64). Historias y drafts siguen fuera del slim
  * para no serializar ~45MB+ en t3.micro.
+ * valuationDraft se hidrata por paciente (GET chart / GET draft), indexado por
+ * patientSyncId, clinicalRecordId, kioskOriginId y documentNumber. Nunca en el pull masivo.
  * El cliente (login) ya hace pull full=0 y luego full=1 en segundo plano.
  */
 export async function pullClinicSnapshot(clinicId, aliasIds = [], options = {}) {

@@ -10,7 +10,13 @@ import type { Appointment, ScheduleColumn } from '@/types/appointment'
 import type { ClinicalSyncRecord } from '@/types/clinicalSync'
 import type { Patient } from '@/types/patient'
 import type { ScheduleBlock } from '@/types/scheduleBlock'
-import { generateId } from '@/utils'
+import { assignPatientSyncId, generateId } from '@/utils'
+import {
+  isKioskOriginId,
+  linkPatientSyncIdentity,
+  normalizeBirthDate,
+  shouldRefuseKioskGhost,
+} from '../../shared/patientIdentity.js'
 import { conservarFechaApertura } from '../../shared/patientOpenedAt.js'
 import { preserveOmittedLocalFields } from '../../shared/clinicalSyncMerge.js'
 import {
@@ -250,7 +256,13 @@ async function findLocalPatient(remote: ClinicalSyncRecord): Promise<Patient | u
   const sessionClinicId = getCurrentClinicId()
   const remoteClinicId = String(remote.clinicId || sessionClinicId || '').trim()
 
-  const bySync = await db.patients.where('syncId').equals(remote.syncId).first()
+  const originNeedle = String(remote.payload.kioskOriginId || '').trim()
+  const bySync =
+    (await db.patients.where('syncId').equals(remote.syncId).first()) ||
+    (originNeedle ? await db.patients.where('syncId').equals(originNeedle).first() : undefined) ||
+    (originNeedle
+      ? await db.patients.filter((row) => String(row.kioskOriginId || '') === originNeedle).first()
+      : undefined)
   if (bySync) {
     // Mismo syncId en el cubo de sesión (canónico o alias UUID/email).
     if (
@@ -303,7 +315,11 @@ async function mergePatients(records: ClinicalSyncRecord[]): Promise<boolean> {
     const local = await findLocalPatient(remote)
     if (mergeShouldSkipLocal(local)) {
       if (local && local.syncId !== remote.syncId && local.id != null) {
-        await db.patients.update(local.id, { syncId: remote.syncId })
+        const linked = linkPatientSyncIdentity(local.syncId, remote.syncId, local.kioskOriginId)
+        await db.patients.update(local.id, {
+          syncId: linked.syncId,
+          ...(linked.kioskOriginId ? { kioskOriginId: linked.kioskOriginId } : {}),
+        })
         changed = true
       }
       continue
@@ -321,6 +337,13 @@ async function mergePatients(records: ClinicalSyncRecord[]): Promise<boolean> {
       if (apertura) next.createdAt = apertura
       else delete next.createdAt
       next.legacyNumericIds = mergeLegacyNumericIds(local, remote, next)
+      const linked = linkPatientSyncIdentity(
+        local.syncId,
+        next.syncId || remote.syncId,
+        local.kioskOriginId || next.kioskOriginId,
+      )
+      next.syncId = linked.syncId || next.syncId
+      if (linked.kioskOriginId) next.kioskOriginId = linked.kioskOriginId
       await db.patients.update(local.id, next)
       changed = true
       continue
@@ -529,7 +552,11 @@ async function adoptLocalRecords(clinicId: string): Promise<void> {
       // Conservar aliases del mismo cubo; solo saltar clínicas ajenas.
       if (row.clinicId && !rowBelongsToClinicScope(row.clinicId, clinicId)) continue
       const patch: Partial<Patient> = {}
-      if (!row.syncId) patch.syncId = generateId()
+      if (!row.syncId) {
+        const assigned = assignPatientSyncId(row.syncId, row.kioskOriginId)
+        patch.syncId = assigned.syncId
+        if (assigned.kioskOriginId) patch.kioskOriginId = assigned.kioskOriginId
+      }
       if (!row.clinicId || (canonical && !clinicIdsMatch(row.clinicId, canonical))) {
         patch.clinicId = canonical || clinicId
       }
@@ -1159,11 +1186,16 @@ export async function pullPatientDraftOnDemand(patientSyncId: string): Promise<b
  */
 export async function pullPatientChartOnDemand(
   patientSyncId: string,
-  lookup?: { localId?: string | number | null; documentNumber?: string | null },
+  lookup?: {
+    localId?: string | number | null
+    documentNumber?: string | null
+    kioskOriginId?: string | null
+  },
 ): Promise<boolean> {
   const syncId = String(patientSyncId || '').trim()
   const localId = String(lookup?.localId ?? '').trim()
   const documentNumber = String(lookup?.documentNumber ?? '').trim()
+  const kioskOriginId = String(lookup?.kioskOriginId ?? '').trim()
   const routeKey = syncId || localId || documentNumber
   if (!routeKey) return false
   const auth = getStoredApiAuth()
@@ -1172,6 +1204,7 @@ export async function pullPatientChartOnDemand(
   if (syncId) params.set('patientSyncId', syncId)
   if (localId) params.set('localId', localId)
   if (documentNumber) params.set('documentNumber', documentNumber)
+  if (kioskOriginId) params.set('kioskOriginId', kioskOriginId)
   const query = params.toString()
   const { response, payload } = await syncFetch(
     `/api/patients/${encodeURIComponent(routeKey)}/chart${query ? `?${query}` : ''}`,
@@ -1233,8 +1266,14 @@ async function ensureLocalPatientFromChartIdentity(input: {
   const clinicId = String(input.clinicId || '').trim()
   const payload = input.draftPayload || {}
 
+  const origin = String(
+    payload.kioskOriginId || (isKioskOriginId(syncId) ? syncId : ''),
+  ).trim()
   let existing =
     (syncId ? await db.patients.where('syncId').equals(syncId).first() : undefined) ||
+    (origin && origin !== syncId
+      ? await db.patients.where('syncId').equals(origin).first()
+      : undefined) ||
     (documentNumber
       ? await db.patients.where('documentNumber').equals(documentNumber).first()
       : undefined)
@@ -1250,8 +1289,10 @@ async function ensureLocalPatientFromChartIdentity(input: {
   }
 
   if (existing?.id != null) {
+    const linked = linkPatientSyncIdentity(existing.syncId, syncId, existing.kioskOriginId || origin)
     await db.patients.update(existing.id, {
-      ...(syncId && !existing.syncId ? { syncId } : {}),
+      ...(linked.syncId ? { syncId: linked.syncId } : {}),
+      ...(linked.kioskOriginId ? { kioskOriginId: linked.kioskOriginId } : {}),
       ...(clinicId && !existing.clinicId ? { clinicId } : {}),
       legacyNumericIds: [...legacyNumericIds],
       pendingSync: false,
@@ -1260,15 +1301,20 @@ async function ensureLocalPatientFromChartIdentity(input: {
     return
   }
 
+  if (shouldRefuseKioskGhost(syncId, documentNumber)) return
+  const birthDate = normalizeBirthDate(payload.birthDate)
+  if (isKioskOriginId(syncId) && !birthDate) return
+
   const firstName = String(payload.firstName || payload.nombre || '').trim() || 'Paciente'
   const lastName = String(payload.lastName || payload.apellido || '').trim() || syncId.slice(0, 8) || 'Sincronizado'
   const now = new Date().toISOString()
+  const linkedNew = linkPatientSyncIdentity('', syncId, origin)
   await db.patients.add({
     documentType: (String(payload.documentType || 'CC').trim() || 'CC') as Patient['documentType'],
     documentNumber: documentNumber || `SYNC-${syncId || localId || Date.now()}`,
     firstName,
     lastName,
-    birthDate: String(payload.birthDate || '2000-01-01'),
+    birthDate: birthDate || '2000-01-01',
     gender: (String(payload.gender || 'O') as Patient['gender']) || 'O',
     phone: String(payload.phone || ''),
     email: payload.email ? String(payload.email) : undefined,
@@ -1277,7 +1323,8 @@ async function ensureLocalPatientFromChartIdentity(input: {
     insurer: payload.insurer ? String(payload.insurer) : undefined,
     createdAt: String(payload.createdAt || now),
     updatedAt: String(payload.updatedAt || now),
-    syncId: syncId || undefined,
+    syncId: linkedNew.syncId || syncId || undefined,
+    kioskOriginId: linkedNew.kioskOriginId,
     clinicId: clinicId || undefined,
     legacyNumericIds: [...legacyNumericIds],
     valuationOnly: payload.valuationOnly as Patient['valuationOnly'],

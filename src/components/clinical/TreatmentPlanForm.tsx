@@ -62,7 +62,14 @@ interface TreatmentPlanFormProps {
   onMoveToBudget?: (itemId: string) => void
   onOrthodonticsAnnexChange?: (patch: Partial<OrthodonticsAnnex>) => void
   /** Estado de sync nube (auto-guardado Sección 7). */
-  cloudSyncStatus?: 'idle' | 'syncing' | 'saved' | 'pending_offline' | 'conflict' | 'error'
+  cloudSyncStatus?:
+    | 'idle'
+    | 'syncing'
+    | 'saved'
+    | 'pending_offline'
+    | 'pending_sync'
+    | 'conflict'
+    | 'error'
 }
 
 const DEFAULT_TREATMENT_PHASE = 'fase_ii' as const
@@ -349,29 +356,39 @@ export function TreatmentPlanForm({
     }, 120)
   }
 
+  const persistence =
+    cloudSyncStatus === 'saved'
+      ? 'synced'
+      : cloudSyncStatus === 'error' || cloudSyncStatus === 'conflict'
+        ? 'error'
+        : cloudSyncStatus === 'syncing' ||
+            cloudSyncStatus === 'pending_offline' ||
+            cloudSyncStatus === 'pending_sync'
+          ? 'pending_sync'
+          : 'idle'
   const syncBadge =
     cloudSyncStatus === 'syncing' ? (
-      <span className="inline-flex items-center gap-1.5 rounded-full bg-slate-100 px-2.5 py-1 text-xs font-medium text-slate-700">
+      <span data-persistence={persistence} className="inline-flex items-center gap-1.5 rounded-full bg-slate-100 px-2.5 py-1 text-xs font-medium text-slate-700">
         <span
           className="h-3 w-3 animate-spin rounded-full border-2 border-slate-400 border-t-transparent"
           aria-hidden
         />
-        Sincronizando...
+        Pendiente de confirmar
       </span>
     ) : cloudSyncStatus === 'saved' ? (
-      <span className="inline-flex items-center gap-1 rounded-full bg-emerald-50 px-2.5 py-1 text-xs font-medium text-emerald-700">
-        Guardado en la nube ✓
+      <span data-persistence="synced" className="inline-flex items-center gap-1 rounded-full bg-emerald-50 px-2.5 py-1 text-xs font-medium text-emerald-700">
+        Sincronizado
       </span>
-    ) : cloudSyncStatus === 'pending_offline' ? (
-      <span className="inline-flex items-center gap-1 rounded-full bg-amber-50 px-2.5 py-1 text-xs font-medium text-amber-800">
-        Pendiente de sincronizar (Sin red)
+    ) : cloudSyncStatus === 'pending_offline' || cloudSyncStatus === 'pending_sync' ? (
+      <span data-persistence="pending_sync" className="inline-flex items-center gap-1 rounded-full bg-amber-50 px-2.5 py-1 text-xs font-medium text-amber-800">
+        Pendiente de confirmar
       </span>
     ) : cloudSyncStatus === 'conflict' ? (
-      <span className="inline-flex items-center gap-1 rounded-full bg-red-50 px-2.5 py-1 text-xs font-medium text-red-700">
-        Conflicto de versión — recargue
+      <span data-persistence="error" className="inline-flex items-center gap-1 rounded-full bg-red-50 px-2.5 py-1 text-xs font-medium text-red-700">
+        Error al guardar
       </span>
     ) : cloudSyncStatus === 'error' ? (
-      <span className="inline-flex items-center gap-1 rounded-full bg-red-50 px-2.5 py-1 text-xs font-medium text-red-700">
+      <span data-persistence="error" className="inline-flex items-center gap-1 rounded-full bg-red-50 px-2.5 py-1 text-xs font-medium text-red-700">
         Error al guardar
       </span>
     ) : null

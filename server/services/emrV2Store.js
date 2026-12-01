@@ -10,6 +10,53 @@ import { z } from 'zod'
 import { withPgClient } from './durableStore.js'
 import { splitSqlStatements } from './consultasRepository.js'
 import { sha256Hex } from '../utils/clinicalHash.js'
+import { clinicalDocumentRichness } from '../../shared/clinicalRecordGuard.js'
+import {
+  isCanonicalUuid,
+  isKioskOriginId,
+  isSyntheticSyncDocument,
+  shouldRefuseKioskGhost,
+} from '../../shared/patientIdentity.js'
+
+function kioskGhostRow(row) {
+  const documentNumber = String(row?.numero_documento || '').trim()
+  const legacy = String(row?.legacy_sync_id || '').trim()
+  return (
+    isSyntheticSyncDocument(documentNumber) &&
+    (isKioskOriginId(legacy) || /kiosk-/i.test(documentNumber))
+  )
+}
+
+function kioskUnlinkedError() {
+  const error = new Error(
+    'El id de kiosco no crea un paciente fantasma SYNC-kiosk. La ficha se resuelve por cédula o por el UUID canónico.',
+  )
+  error.code = 'KIOSK_UNLINKED'
+  error.status = 409
+  return error
+}
+
+function kioskUnlinkedResult(error) {
+  if (error?.code !== 'KIOSK_UNLINKED') return null
+  return {
+    ok: false,
+    status: error.status || 409,
+    code: 'KIOSK_UNLINKED',
+    error: error.message,
+  }
+}
+
+function clinicalBaseHasContent(base) {
+  if (!base) return false
+  return (
+    clinicalDocumentRichness({
+      anamnesis: base.anamnesis,
+      stomatologicalExam: base.examen_estomatologico,
+      diagnoses: Array.isArray(base.diagnosticos) ? base.diagnosticos : [],
+      treatmentPlan: Array.isArray(base.plan_tratamiento) ? base.plan_tratamiento : [],
+    }) > 0
+  )
+}
 
 const DIR = dirname(fileURLToPath(import.meta.url))
 const MIGRATIONS = [
@@ -247,37 +294,80 @@ export async function appendForensicAudit(client, params) {
  * Resolve patient by legacy_sync_id; create stub if missing.
  * @param {{ query: Function }} client
  */
-export async function resolveOrCreatePatient(client, clinicaId, patientSyncId, actor = {}) {
+export async function resolveOrCreatePatient(client, clinicaId, patientSyncId, actor = {}, hints = {}) {
   const clinic = String(clinicaId || '').trim()
   const syncId = String(patientSyncId || '').trim()
   if (!clinic || !syncId) {
     throw new Error('resolveOrCreatePatient: clinicaId y patientSyncId son obligatorios')
   }
 
+  let resolvedSyncId = syncId
+  let resolvedDoc = String(hints.documentNumber || '').trim()
+  if (isKioskOriginId(syncId) || isKioskOriginId(hints.kioskOriginId)) {
+    const origin = isKioskOriginId(syncId) ? syncId : String(hints.kioskOriginId || '').trim()
+    const chart = await client.query(
+      `SELECT patient_sync_id, document_number
+         FROM patient_clinical_charts
+        WHERE clinica_id = $1::text
+          AND (
+            patient_sync_id = $2::text
+            OR chart_data->>'kioskOriginId' = $2::text
+            OR ($3::text <> '' AND document_number = $3::text)
+          )
+        ORDER BY clinical_revision DESC NULLS LAST
+        LIMIT 1`,
+      [clinic, origin, resolvedDoc],
+    )
+    const chartSync = String(chart.rows[0]?.patient_sync_id || '').trim()
+    const chartDoc = String(chart.rows[0]?.document_number || '').trim()
+    if (isCanonicalUuid(chartSync)) resolvedSyncId = chartSync
+    if (chartDoc && !isSyntheticSyncDocument(chartDoc)) resolvedDoc = chartDoc
+  }
+
   const existing = await client.query(
     `SELECT id, clinica_id, legacy_sync_id, tipo_documento, numero_documento,
             nombre_completo, datos_demograficos, version, updated_at
        FROM emr_v2_patients
-      WHERE clinica_id = $1::text AND legacy_sync_id = $2::text
-      LIMIT 1`,
-    [clinic, syncId],
+      WHERE clinica_id = $1::text
+        AND (
+          legacy_sync_id = $2::text
+          OR legacy_sync_id = $3::text
+          OR datos_demograficos->>'kioskOriginId' = $3::text
+          OR ($4::text <> '' AND numero_documento = $4::text AND numero_documento !~ '^SYNC-')
+        )
+      ORDER BY CASE WHEN numero_documento LIKE 'SYNC-kiosk-%' THEN 1 ELSE 0 END,
+               updated_at DESC
+      LIMIT 5`,
+    [clinic, resolvedSyncId, syncId, resolvedDoc],
   )
-  if (existing.rows[0]) return existing.rows[0]
+  const canonical = existing.rows.find((row) => !kioskGhostRow(row))
+  if (canonical) return canonical
+  if (shouldRefuseKioskGhost(syncId, resolvedDoc)) throw kioskUnlinkedError()
 
-  const stubDoc = `SYNC-${syncId}`
+  const realDocument = resolvedDoc && !isSyntheticSyncDocument(resolvedDoc)
+  const stubDoc = realDocument ? resolvedDoc : `SYNC-${resolvedSyncId}`
+  const stubType = realDocument ? String(hints.documentType || 'CC').trim() || 'CC' : 'OT'
+  const originId = isKioskOriginId(syncId) ? syncId : String(hints.kioskOriginId || '').trim()
   const inserted = await client.query(
     `INSERT INTO emr_v2_patients (
        clinica_id, legacy_sync_id, tipo_documento, numero_documento,
        nombre_completo, datos_demograficos, version, updated_at
      ) VALUES (
-       $1::text, $2::text, 'OT'::text, $3::text,
-       $4::text, '{}'::jsonb, 1, NOW()
+       $1::text, $2::text, $3::text, $4::text,
+       $5::text, $6::jsonb, 1, NOW()
      )
      ON CONFLICT (clinica_id, legacy_sync_id) DO UPDATE SET
        updated_at = emr_v2_patients.updated_at
      RETURNING id, clinica_id, legacy_sync_id, tipo_documento, numero_documento,
                nombre_completo, datos_demograficos, version, updated_at`,
-    [clinic, syncId, stubDoc, `Paciente ${syncId.slice(0, 8)}`],
+    [
+      clinic,
+      resolvedSyncId,
+      stubType,
+      stubDoc,
+      `Paciente ${resolvedSyncId.slice(0, 8)}`,
+      JSON.stringify(originId ? { kioskOriginId: originId } : {}),
+    ],
   )
   const patient = inserted.rows[0]
 
@@ -291,7 +381,7 @@ export async function resolveOrCreatePatient(client, clinicaId, patientSyncId, a
     beforeState: null,
     afterState: {
       id: patient.id,
-      legacy_sync_id: syncId,
+      legacy_sync_id: resolvedSyncId,
       tipo_documento: patient.tipo_documento,
       numero_documento: patient.numero_documento,
     },
@@ -434,6 +524,8 @@ export async function upsertClinicalBaseSection(
       } catch {
         /* no enmascarar */
       }
+      const unlinked = kioskUnlinkedResult(error)
+      if (unlinked) return unlinked
       throw error
     }
   })
@@ -671,6 +763,8 @@ export async function createOrLockEvolution(clinicaId, patientSyncId, evolutionP
       } catch {
         /* no enmascarar */
       }
+      const unlinked = kioskUnlinkedResult(error)
+      if (unlinked) return unlinked
       if (error?.code === 'LEGAL_IMMUTABILITY_VIOLATION' || /LEGAL_IMMUTABILITY_VIOLATION/.test(String(error?.message || ''))) {
         const wrapped = legalImmutabilityError(error.message)
         return { ok: false, status: 403, code: wrapped.code, error: wrapped.message }
@@ -701,8 +795,10 @@ export async function findEmrV2Patient(clinicaId, idOrSyncId) {
             ($2::boolean AND id = $3::uuid)
             OR legacy_sync_id = $4::text
             OR numero_documento = $4::text
+            OR datos_demograficos->>'kioskOriginId' = $4::text
           )
-        ORDER BY updated_at DESC
+        ORDER BY CASE WHEN numero_documento LIKE 'SYNC-kiosk-%' THEN 1 ELSE 0 END,
+                 updated_at DESC
         LIMIT 1`,
       [clinic, byUuid, byUuid ? needle : '00000000-0000-4000-8000-000000000000', needle],
     )
@@ -853,6 +949,7 @@ export async function lazyMigratePatientToEmrV2({
   actor = {},
   documentNumber = '',
   localId = '',
+  kioskOriginId = '',
 }) {
   const clinic = String(clinicaId || '').trim()
   const routeId = String(idOrSyncId || '').trim()
@@ -861,13 +958,13 @@ export async function lazyMigratePatientToEmrV2({
   }
 
   const existing = await findEmrV2Patient(clinic, routeId)
-  if (existing) {
+  if (existing && !kioskGhostRow(existing)) {
     const [clinicalBase, evolutions, assets] = await Promise.all([
       getEmrV2ClinicalBase(existing.id),
       listEmrV2Evolutions(existing.id),
       listEmrV2Assets(clinic, existing.id),
     ])
-    if (clinicalBase) {
+    if (clinicalBase && clinicalBaseHasContent(clinicalBase)) {
       return {
         ok: true,
         status: 200,
@@ -888,6 +985,7 @@ export async function lazyMigratePatientToEmrV2({
     patientSyncId: routeId,
     localId,
     documentNumber,
+    kioskOriginId,
     updatedBy: actor?.email || 'emr-v2-lazy-migrate',
   })
   if (!chart) {
@@ -897,7 +995,16 @@ export async function lazyMigratePatientToEmrV2({
   const form = chartFormFromLegacy(chart)
   const sections = mapLegacySections(form)
   const syncId = String(chart.patientSyncId || routeId).trim()
-  const docNumber = String(chart.documentNumber || documentNumber || form.documentNumber || `SYNC-${syncId}`).trim()
+  const docNumber = String(chart.documentNumber || documentNumber || form.documentNumber || '').trim()
+  if (shouldRefuseKioskGhost(syncId, docNumber) || shouldRefuseKioskGhost(routeId, docNumber)) {
+    return {
+      ok: false,
+      status: 409,
+      code: 'KIOSK_UNLINKED',
+      error: 'El id de kiosco no crea un paciente fantasma SYNC-kiosk.',
+    }
+  }
+  const safeDocNumber = docNumber || `SYNC-${syncId}`
   const docType = String(chart.documentType || form.documentType || 'CC').trim() || 'CC'
   const fullName = String(
     chart.fullName ||
@@ -913,7 +1020,7 @@ export async function lazyMigratePatientToEmrV2({
     await client.query('BEGIN')
     try {
       const who = normalizeActor(actor)
-      let patient = existing
+      let patient = existing && !kioskGhostRow(existing) ? existing : null
       if (!patient) {
         const inserted = await client.query(
           `INSERT INTO emr_v2_patients (
@@ -934,12 +1041,15 @@ export async function lazyMigratePatientToEmrV2({
             clinic,
             syncId,
             docType,
-            docNumber,
+            safeDocNumber,
             fullName,
             JSON.stringify({
               firstName: chart.firstName || form.firstName || null,
               lastName: chart.lastName || form.lastName || null,
               source: chart.source || 'legacy',
+              kioskOriginId: isKioskOriginId(routeId)
+                ? routeId
+                : chart.kioskOriginId || null,
             }),
           ],
         )

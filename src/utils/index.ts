@@ -7,7 +7,14 @@ export {
   searchDaneMunicipalities,
 } from './daneMunicipality'
 export type { DaneMunicipality } from './daneMunicipality'
-export { computeContentHash, serializeForHash, formatCurrency, formatDate, generateId } from './crypto'
+export {
+  computeContentHash,
+  serializeForHash,
+  formatCurrency,
+  formatDate,
+  generateId,
+  assignPatientSyncId,
+} from './crypto'
 export {
   toDexiePrimaryKey,
   toPatientForeignKey,

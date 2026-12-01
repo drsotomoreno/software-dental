@@ -4,6 +4,7 @@ import { useParams } from 'react-router-dom'
 import SignaturePad, { type SignaturePadHandle } from './SignaturePad'
 import { PhoneCountryInput } from '@/components/ui/PhoneCountryInput'
 import { splitInternationalPhone, toStoredInternationalPhone } from '@/utils/phoneInternational'
+import { normalizeBirthDate, splitFullName } from '../../shared/patientIdentity.js'
 
 const DOCUMENT_TYPES = [
   { value: 'CC', label: 'Cédula de ciudadanía' },
@@ -206,13 +207,14 @@ export default function KioskIntake({
       return
     }
 
+    const names = splitFullName(values.firstName, values.lastName)
     const payload: KioskIntakeSubmitPayload = {
       datosBasicos: {
-        firstName: values.firstName.trim(),
-        lastName: values.lastName.trim(),
+        firstName: names.firstName,
+        lastName: names.lastName,
         documentType: values.documentType,
         documentNumber: values.documentNumber.trim(),
-        birthDate: values.birthDate,
+        birthDate: normalizeBirthDate(values.birthDate),
         phone: toStoredInternationalPhone(values.phone),
         email: values.email.trim(),
         esMenorDeEdad,

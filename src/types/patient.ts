@@ -106,6 +106,8 @@ export interface Patient {
   ownerUserId?: string
   /** Identidad estable entre dispositivos (no es el id Dexie). */
   syncId?: string
+  /** Id de tableta `kiosk-…`. Alias de la ficha, no una segunda persona. */
+  kioskOriginId?: string
   /**
    * Ids numéricos locales legacy (p. ej. "57", "1407") conservados tras
    * unificar IndexedDB hacia patient.syncId.

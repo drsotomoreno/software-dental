@@ -9,6 +9,12 @@ export interface PatientClinicalDraft {
   patientId: string
   /** syncId canónico del paciente cuando se conoce (clave preferida / dedupe). */
   patientSyncId?: string
+  /** Misma ficha canónica. El id de kiosco no ocupa este campo. */
+  clinicalRecordId?: string
+  /** Cédula con la que se indexa el borrador entre dispositivos. */
+  documentNumber?: string
+  /** Alias de tableta vinculado a esta ficha. */
+  kioskOriginId?: string
   evolutionNotes: EvolutionNote[]
   /** Borrador de valoración rápida (solo valoración) */
   valuationDraft?: ClinicalRecordFormData | null
@@ -64,6 +70,16 @@ export interface ClinicalAuditLogEntry {
   contentHash: string
   changedSections: string[]
   source: ClinicalAuditSource
+  /** Quién originó el cambio: correo del profesional o el flujo (autosave, kiosco). */
+  actorOrigin?: string
+  /** Resumen corto para la bitácora. No reemplaza la revisión vigente. */
+  changeSummary?: string
+  valuationSnapshot?: {
+    chiefComplaint?: string
+    diagnosisCount?: number
+    planLabels?: string[]
+    allergyReported?: boolean
+  } | null
   createdAt: string
   /**
    * Snapshot médico-legal de plan/presupuesto cuando esas secciones cambian.

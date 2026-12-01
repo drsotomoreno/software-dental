@@ -309,6 +309,8 @@ router.get('/patient/:patientSyncId', async (req, res) => {
       patientSyncId,
       localId: req.query?.localId,
       documentNumber: req.query?.documentNumber,
+      kioskOriginId: req.query?.kioskOriginId,
+      clinicalRecordId: req.query?.clinicalRecordId,
       routeId: patientSyncId,
     })
     return sendJsonStream(res, 200, {

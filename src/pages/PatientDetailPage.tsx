@@ -111,7 +111,8 @@ import {
   emergencyDraftIsNewerThanDexie,
   readEmergencyClinicalDraft,
 } from '@/utils/clinicalEmergencyDraft'
-import { clinicalFormHasContent } from '../../shared/clinicalRecordGuard.js'
+import { clinicalDocumentRichness, clinicalFormHasContent } from '../../shared/clinicalRecordGuard.js'
+import { shouldAdoptIncomingValuation } from '../../shared/patientIdentity.js'
 import { computeClinicalFormHash } from '../../shared/clinicalFormHash.js'
 import { preferGeneralBudgetSections } from '../../shared/clinicalBudgetMerge.js'
 import { mergeClinicalPaymentSections } from '../../shared/paymentControlMerge.js'
@@ -1085,6 +1086,9 @@ export function PatientDetailPage() {
         setClinicalData((prev) => {
           // Tras sync en segundo plano: nunca pisar edición local con firmada/admin.
           if (options?.quiet && prev) {
+            const prevRichness = clinicalDocumentRichness(prev)
+            const nextRichness = clinicalDocumentRichness(base)
+            if (prevRichness < 5 && nextRichness > prevRichness) return base
             if (clinicalFormHasContent(prev) && !clinicalFormHasContent(base)) {
               return prev
             }
@@ -1173,7 +1177,7 @@ export function PatientDetailPage() {
     const localId = patient?.id != null ? String(patient.id) : patientForeignKey
     const documentNumber = String(patient?.documentNumber || '').trim()
     if (!syncId && !localId) return
-    if (clinicalData && clinicalFormHasContent(clinicalData)) return
+    if (clinicalData && clinicalDocumentRichness(clinicalData) >= 5) return
     // Solo bloquear reintentos tras éxito; fallos permiten reintentar.
     if (valuationDraftRecoveryRef.current === `ok:${id}`) return
 
@@ -1188,9 +1192,10 @@ export function PatientDetailPage() {
           let living = pickLivingDraftForm(draft?.clinicalDraft, draft?.valuationDraft)
           if (!clinicalFormHasContent(living)) {
             const { pullPatientChartOnDemand } = await import('@/services/clinicalSyncService')
-            const ok = await pullPatientChartOnDemand(syncId || localId, {
+            const ok = await pullPatientChartOnDemand(syncId || patient?.kioskOriginId || localId, {
               localId,
               documentNumber,
+              kioskOriginId: patient?.kioskOriginId || (syncId.startsWith('kiosk-') ? syncId : ''),
             })
             if (!ok) {
               lastError = 'El servidor no devolvió el borrador de valoración.'
@@ -1203,7 +1208,7 @@ export function PatientDetailPage() {
           if (living && clinicalFormHasContent(living)) {
             valuationDraftRecoveryRef.current = `ok:${requestId}`
             setClinicalData((prev) => {
-              if (prev && clinicalFormHasContent(prev)) return prev
+              if (prev && !shouldAdoptIncomingValuation(prev, living, false)) return prev
               return {
                 ...living,
                 diagnosticChart: normalizeClinicalDiagnosticChart(living.diagnosticChart),
@@ -1234,10 +1239,11 @@ export function PatientDetailPage() {
     id,
     patientForeignKey,
     patient?.syncId,
+    patient?.kioskOriginId,
     patient?.documentNumber,
     isValuationOnly,
     draftClinicalData,
-    Boolean(clinicalData && clinicalFormHasContent(clinicalData)),
+    clinicalData ? clinicalDocumentRichness(clinicalData) : 0,
   ])
 
   const handleSaveOdontogram = useCallback(async () => {

@@ -50,7 +50,7 @@ import type {
 import { DEMO_DEFAULT_PASSWORD } from '@/types/auth'
 import { seedUserCredentials } from '@/services/authService'
 import { seedCatalogsIfEmpty } from '@/services/catalogService'
-import { generateId } from '@/utils'
+import { assignPatientSyncId, generateId } from '@/utils'
 import {
   getCurrentClinicId,
   isApplyingRemotePull,
@@ -1164,7 +1164,10 @@ function stampClinicalSyncOnCreate(obj: {
   clinicId?: string
   pendingSync?: boolean
 }): void {
-  if (!obj.syncId) obj.syncId = generateId()
+  if (!obj.syncId) {
+    const assigned = assignPatientSyncId(obj.syncId)
+    obj.syncId = assigned.syncId
+  }
   if (backupRestoreUnlock || isApplyingRemotePull() || isClinicalSyncSuppressed()) return
   const clinicId = getCurrentClinicId()
   if (!clinicId) return
@@ -1177,7 +1180,7 @@ function stampClinicalSyncOnUpdate(
   mods: Record<string, unknown>,
   obj: { syncId?: string; clinicId?: string },
 ): void {
-  if (!obj.syncId && mods.syncId == null) mods.syncId = generateId()
+  if (!obj.syncId && mods.syncId == null) mods.syncId = assignPatientSyncId(obj.syncId).syncId
   if (backupRestoreUnlock || isApplyingRemotePull() || isClinicalSyncSuppressed()) return
   const clinicId = getCurrentClinicId()
   if (!clinicId) return

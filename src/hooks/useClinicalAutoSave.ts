@@ -30,8 +30,21 @@ export type ClinicalCloudSyncStatus =
   | 'syncing'
   | 'saved'
   | 'pending_offline'
+  | 'pending_sync'
   | 'conflict'
   | 'error'
+
+/** Estado explícito de persistencia: synced, pending_sync o error. */
+export function clinicalPersistenceState(
+  status: ClinicalCloudSyncStatus,
+): 'idle' | 'synced' | 'pending_sync' | 'error' {
+  if (status === 'saved') return 'synced'
+  if (status === 'error' || status === 'conflict') return 'error'
+  if (status === 'syncing' || status === 'pending_offline' || status === 'pending_sync') {
+    return 'pending_sync'
+  }
+  return 'idle'
+}
 
 async function persistOdontogram(
   patientRouteId: string,
@@ -82,6 +95,8 @@ export function useClinicalAutoSave(options: {
   const [saving, setSaving] = useState(false)
   const [saveStatus, setSaveStatus] = useState<ClinicalAutoSaveStatus>('idle')
   const [cloudSyncStatus, setCloudSyncStatus] = useState<ClinicalCloudSyncStatus>('idle')
+  const cloudSyncStatusRef = useRef<ClinicalCloudSyncStatus>('idle')
+  cloudSyncStatusRef.current = cloudSyncStatus
   const [saveError, setSaveError] = useState<string | null>(null)
   const [serverVersion, setServerVersion] = useState<number | null>(null)
   const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
@@ -263,7 +278,7 @@ export function useClinicalAutoSave(options: {
         setCloudSyncStatus('saved')
       } else {
         setSaveStatus('saved')
-        setCloudSyncStatus('pending_offline')
+        setCloudSyncStatus(online ? 'pending_sync' : 'pending_offline')
       }
 
       return !hadConflict
@@ -401,17 +416,37 @@ export function useClinicalAutoSave(options: {
       void flushAutoSave.current('manual_flush')
     }
 
+    const onBeforeUnload = (event: BeforeUnloadEvent) => {
+      const data = clinicalDataRef.current
+      const hash = data ? computeClinicalFormHash(data) : ''
+      const status = cloudSyncStatusRef.current
+      const serverUnconfirmed =
+        pendingRef.current ||
+        Boolean(hash && hash !== lastPersistedHashRef.current) ||
+        status === 'syncing' ||
+        status === 'pending_offline' ||
+        status === 'pending_sync' ||
+        status === 'error' ||
+        status === 'conflict'
+      if (serverUnconfirmed) {
+        event.preventDefault()
+        event.returnValue =
+          'Hay cambios de la valoración pendientes de confirmar en el servidor.'
+      }
+      flushNow()
+    }
+
     const onVisibility = () => {
       if (document.visibilityState === 'hidden') flushNow()
     }
 
     registerClinicalDraftFlush(flushNowAndWait)
-    window.addEventListener('beforeunload', flushNow)
+    window.addEventListener('beforeunload', onBeforeUnload)
     window.addEventListener('pagehide', flushNow)
     document.addEventListener('visibilitychange', onVisibility)
     return () => {
       registerClinicalDraftFlush(null)
-      window.removeEventListener('beforeunload', flushNow)
+      window.removeEventListener('beforeunload', onBeforeUnload)
       window.removeEventListener('pagehide', flushNow)
       document.removeEventListener('visibilitychange', onVisibility)
       flushNow()

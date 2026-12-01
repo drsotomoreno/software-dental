@@ -1,5 +1,11 @@
 /** Utilidades para hash e inmutabilidad (Ley 527) */
 
+import {
+  isCanonicalUuid,
+  isKioskOriginId,
+  linkPatientSyncIdentity,
+} from '../../shared/patientIdentity.js'
+
 export async function computeContentHash(content: string): Promise<string> {
   const encoder = new TextEncoder()
   const data = encoder.encode(content)
@@ -29,4 +35,32 @@ export function formatDate(date: string | Date): string {
 
 export function generateId(): string {
   return crypto.randomUUID()
+}
+
+/**
+ * No abre una segunda persona.
+ * Si ya hay UUID canónico, `kiosk-…` queda solo como kioskOriginId.
+ * Si no hay ningún id, recién ahí se genera un UUID.
+ */
+export function assignPatientSyncId(
+  currentSyncId?: string | null,
+  canonicalSyncId?: string | null,
+): { syncId: string; kioskOriginId?: string } {
+  const current = String(currentSyncId || '').trim()
+  const canonical = String(canonicalSyncId || '').trim()
+  if (canonical && isCanonicalUuid(canonical)) {
+    const linked = linkPatientSyncIdentity(
+      canonical,
+      isKioskOriginId(current) ? current : canonical,
+      isKioskOriginId(current) ? current : undefined,
+    )
+    return { syncId: linked.syncId, kioskOriginId: linked.kioskOriginId }
+  }
+  if (current) {
+    return {
+      syncId: current,
+      kioskOriginId: isKioskOriginId(current) ? current : undefined,
+    }
+  }
+  return { syncId: generateId() }
 }

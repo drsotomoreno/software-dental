@@ -1,4 +1,5 @@
 import { saveKioskIntake } from '../services/kiosk.service.js'
+import { normalizeBirthDate, splitFullName } from '../../shared/patientIdentity.js'
 
 function asObject(value) {
   return value && typeof value === 'object' && !Array.isArray(value) ? value : null
@@ -6,22 +7,24 @@ function asObject(value) {
 
 function normalizeDatosBasicos(body) {
   const nested = asObject(body.datosBasicos) || asObject(body.datos_basicos)
-  if (nested) {
-    return {
-      firstName: String(nested.firstName || nested.nombres || '').trim(),
-      lastName: String(nested.lastName || nested.apellidos || '').trim(),
-      documentType: String(nested.documentType || nested.tipoDocumento || 'CC').trim().toUpperCase(),
-      documentNumber: String(nested.documentNumber || nested.numeroDocumento || '').trim(),
-      phone: String(nested.phone || nested.telefono || '').trim(),
-    }
-  }
-
+  const source = nested || body
+  const names = splitFullName(
+    source.firstName || source.nombres || '',
+    source.lastName || source.apellidos || '',
+  )
   return {
-    firstName: String(body.firstName || '').trim(),
-    lastName: String(body.lastName || '').trim(),
-    documentType: String(body.documentType || 'CC').trim().toUpperCase(),
-    documentNumber: String(body.documentNumber || '').trim(),
-    phone: String(body.phone || '').trim(),
+    firstName: names.firstName,
+    lastName: names.lastName,
+    documentType: String(source.documentType || source.tipoDocumento || 'CC').trim().toUpperCase(),
+    documentNumber: String(source.documentNumber || source.numeroDocumento || '').trim(),
+    phone: String(source.phone || source.telefono || '').trim(),
+    birthDate: normalizeBirthDate(
+      source.birthDate || source.fechaNacimiento || source.fecha_nacimiento || body.birthDate,
+    ),
+    email: String(source.email || source.correo || '').trim(),
+    esMenorDeEdad: source.esMenorDeEdad === true || body.esMenorDeEdad === true,
+    guardianName: String(source.guardianName || '').trim(),
+    guardianDocument: String(source.guardianDocument || '').trim(),
   }
 }
 
@@ -88,8 +91,10 @@ export async function createKioskIntake(req, res, next) {
       data: {
         id: saved.id,
         syncId: saved.syncId,
+        kioskOriginId: saved.kioskOriginId,
         clinicId: saved.clinicId,
         createdAt: saved.createdAt,
+        birthDate: saved.birthDate,
       },
     })
   } catch (error) {

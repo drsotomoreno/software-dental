@@ -158,7 +158,14 @@ interface ClinicalHistoryFormProps {
   /** Si es true, congela también odontograma, plan y exámenes. Por defecto no: Res. 1995/1999. */
   lockLivingChart?: boolean
   /** Indicador de sync nube para la tarjeta 7 unificada. */
-  cloudSyncStatus?: 'idle' | 'syncing' | 'saved' | 'pending_offline' | 'conflict' | 'error'
+  cloudSyncStatus?:
+    | 'idle'
+    | 'syncing'
+    | 'saved'
+    | 'pending_offline'
+    | 'pending_sync'
+    | 'conflict'
+    | 'error'
   professionalName?: string
   professionalLicense?: string
   authorUserId?: string
