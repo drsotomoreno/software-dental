@@ -6,9 +6,10 @@ import {
   setClinicalSyncDirtyListener,
   withRemotePullLock,
 } from '@/services/clinicalSyncState'
-import type { Appointment } from '@/types/appointment'
+import type { Appointment, ScheduleColumn } from '@/types/appointment'
 import type { ClinicalSyncRecord } from '@/types/clinicalSync'
 import type { Patient } from '@/types/patient'
+import type { ScheduleBlock } from '@/types/scheduleBlock'
 import { generateId } from '@/utils'
 import { conservarFechaApertura } from '../../shared/patientOpenedAt.js'
 import { preserveOmittedLocalFields } from '../../shared/clinicalSyncMerge.js'
@@ -95,10 +96,20 @@ function stripHeavyBinaryFields(value: unknown): unknown {
 
 export const CLINICAL_SYNC_POLL_MS = POLL_MS
 
-function stampOf(value: { updatedAt?: string; deletedAt?: string | null } | ClinicalSyncRecord): number {
+function stampOf(
+  value:
+    | { updatedAt?: string; deletedAt?: string | null; serverUpdatedAt?: string | null }
+    | ClinicalSyncRecord,
+): number {
   const deleted = Date.parse('deletedAt' in value ? String(value.deletedAt || '') : '') || 0
   const updated = Date.parse(String(value.updatedAt || '')) || 0
-  return Math.max(deleted, updated)
+  const server =
+    Date.parse(
+      String(
+        (value as { serverUpdatedAt?: string | null }).serverUpdatedAt || '',
+      ),
+    ) || 0
+  return Math.max(deleted, updated, server)
 }
 
 function identityHeaders() {
@@ -118,21 +129,25 @@ async function syncFetch(
   init?: RequestInit & { timeoutMs?: number },
 ) {
   const { timeoutMs, ...fetchInit } = init ?? {}
-  const controller = new AbortController()
-  const timer = globalThis.setTimeout(
-    () => controller.abort(),
-    typeof timeoutMs === 'number' && timeoutMs > 0 ? timeoutMs : CLINICAL_SYNC_FETCH_TIMEOUT_MS,
-  )
+  // keepalive + AbortSignal se pelean en unload; no abortar esos envíos.
+  const useKeepalive = Boolean(fetchInit.keepalive)
+  const controller = useKeepalive ? null : new AbortController()
+  const timer = useKeepalive
+    ? null
+    : globalThis.setTimeout(
+        () => controller?.abort(),
+        typeof timeoutMs === 'number' && timeoutMs > 0 ? timeoutMs : CLINICAL_SYNC_FETCH_TIMEOUT_MS,
+      )
   const parentSignal = fetchInit.signal
-  const onParentAbort = () => controller.abort()
-  if (parentSignal) {
+  const onParentAbort = () => controller?.abort()
+  if (controller && parentSignal) {
     if (parentSignal.aborted) controller.abort()
     else parentSignal.addEventListener('abort', onParentAbort, { once: true })
   }
   try {
     const response = await fetch(url, {
       ...fetchInit,
-      signal: controller.signal,
+      ...(controller ? { signal: controller.signal } : { signal: undefined }),
       headers: {
         Accept: 'application/json',
         'Content-Type': 'application/json',
@@ -143,7 +158,7 @@ async function syncFetch(
     const payload = await response.json().catch(() => ({}))
     return { response, payload }
   } finally {
-    globalThis.clearTimeout(timer)
+    if (timer != null) globalThis.clearTimeout(timer)
     parentSignal?.removeEventListener('abort', onParentAbort)
   }
 }
@@ -166,7 +181,9 @@ function withTimeout<T>(promise: Promise<T>, ms: number, label: string): Promise
   })
 }
 
-function toSyncPayload(entity: Patient | Appointment): Record<string, unknown> {
+type AgendaSyncEntity = Patient | Appointment | ScheduleColumn | ScheduleBlock
+
+function toSyncPayload(entity: AgendaSyncEntity): Record<string, unknown> {
   const payload: Record<string, unknown> = {}
   for (const [key, value] of Object.entries(entity)) {
     if (LOCAL_ONLY_KEYS.has(key) || HEAVY_BINARY_KEYS.has(key)) continue
@@ -176,10 +193,10 @@ function toSyncPayload(entity: Patient | Appointment): Record<string, unknown> {
 }
 
 function toSyncRecord(
-  entity: Patient | Appointment,
+  entity: AgendaSyncEntity,
   clinicId: string,
 ): ClinicalSyncRecord | null {
-  const syncId = String(entity.syncId || '').trim()
+  const syncId = String(entity.syncId || ('id' in entity ? entity.id : '') || '').trim()
   const recordClinicId = clinicId
   if (!syncId || !recordClinicId) return null
   return {
@@ -187,11 +204,11 @@ function toSyncRecord(
     clinicId: recordClinicId,
     updatedAt: entity.updatedAt,
     deletedAt: 'deletedAt' in entity ? entity.deletedAt || null : null,
-    payload: toSyncPayload(entity),
+    payload: toSyncPayload({ ...entity, syncId }),
   }
 }
 
-function applyPayload<T extends Patient | Appointment>(
+function applyPayload<T extends AgendaSyncEntity>(
   remote: ClinicalSyncRecord,
   extras: Partial<T> = {},
 ): T {
@@ -263,8 +280,16 @@ async function resolveLocalPatientId(remote: ClinicalSyncRecord): Promise<string
   return fallback == null || fallback === '' ? undefined : String(fallback)
 }
 
-export function mergeShouldSkipLocal(local: { pendingSync?: boolean } | undefined): boolean {
-  return local?.pendingSync === true
+import {
+  mergeShouldSkipLocal,
+  localTombstoneBlocksRemote,
+  shouldApplyRemoteAgendaUpdate,
+} from '@/utils/agendaMergeRules'
+
+export {
+  mergeShouldSkipLocal,
+  localTombstoneBlocksRemote,
+  shouldApplyRemoteAgendaUpdate,
 }
 
 async function mergePatients(records: ClinicalSyncRecord[]): Promise<boolean> {
@@ -332,28 +357,120 @@ async function mergeAppointments(records: ClinicalSyncRecord[]): Promise<boolean
   let changed = false
   for (const remote of records) {
     const local = await findLocalAppointment(remote)
-    if (mergeShouldSkipLocal(local)) {
+    if (mergeShouldSkipLocal(local, remote)) {
       if (local && local.syncId !== remote.syncId && local.id != null) {
         await db.appointments.update(local.id, { syncId: remote.syncId })
         changed = true
       }
       continue
     }
+    if (localTombstoneBlocksRemote(local, remote)) continue
     const patientId = await resolveLocalPatientId(remote)
-    const next = applyPayload<Appointment>(remote, {
+    let next = applyPayload<Appointment>(remote, {
       patientId,
       deletedAt: remote.deletedAt || undefined,
     })
     delete next.id
+    // applyPayload ya pone pendingSync:false; reforzar tras preserve (anti-repush).
+    next.pendingSync = false
     if (local) {
-      if (stampOf(remote) <= stampOf(local)) continue
+      // Empate: remoto gana (server stamp(next) >= stamp(prev)).
+      if (!remote.deletedAt && !shouldApplyRemoteAgendaUpdate(remote, local)) continue
       if (local.id == null) continue
+      next = preserveOmittedLocalFields(
+        local as unknown as Record<string, unknown>,
+        next as unknown as Record<string, unknown>,
+      ) as Appointment
+      if (remote.deletedAt) next.deletedAt = remote.deletedAt
+      if (!next.columnId && local.columnId) next.columnId = local.columnId
+      next.pendingSync = false
       await db.appointments.update(local.id, next)
       changed = true
       continue
     }
-    if (next.deletedAt) continue
+    if (next.deletedAt) {
+      await db.appointments.add(next)
+      changed = true
+      continue
+    }
     await db.appointments.add(next)
+    changed = true
+  }
+  return changed
+}
+
+async function findLocalScheduleColumn(remote: ClinicalSyncRecord): Promise<ScheduleColumn | undefined> {
+  const byId = await db.scheduleColumns.get(remote.syncId)
+  if (byId) return byId
+  return db.scheduleColumns.filter((row) => row.syncId === remote.syncId).first()
+}
+
+async function findLocalScheduleBlock(remote: ClinicalSyncRecord): Promise<ScheduleBlock | undefined> {
+  return db.scheduleBlocks.filter((row) => row.syncId === remote.syncId).first()
+}
+
+async function mergeScheduleColumns(records: ClinicalSyncRecord[]): Promise<boolean> {
+  let changed = false
+  for (const remote of records) {
+    const local = await findLocalScheduleColumn(remote)
+    if (mergeShouldSkipLocal(local, remote)) continue
+    if (localTombstoneBlocksRemote(local, remote)) continue
+    let next = applyPayload<ScheduleColumn>(remote, {
+      id: remote.syncId,
+      deletedAt: remote.deletedAt || undefined,
+    })
+    next.id = remote.syncId
+    next.syncId = remote.syncId
+    next.pendingSync = false
+    if (local) {
+      if (!remote.deletedAt && !shouldApplyRemoteAgendaUpdate(remote, local)) continue
+      next = preserveOmittedLocalFields(
+        local as unknown as Record<string, unknown>,
+        next as unknown as Record<string, unknown>,
+      ) as ScheduleColumn
+      if (remote.deletedAt) next.deletedAt = remote.deletedAt
+      next.pendingSync = false
+      await db.scheduleColumns.put(next)
+      changed = true
+      continue
+    }
+    await db.scheduleColumns.put(next)
+    changed = true
+  }
+  return changed
+}
+
+async function mergeScheduleBlocks(records: ClinicalSyncRecord[]): Promise<boolean> {
+  let changed = false
+  for (const remote of records) {
+    const local = await findLocalScheduleBlock(remote)
+    if (mergeShouldSkipLocal(local, remote)) continue
+    if (localTombstoneBlocksRemote(local, remote)) continue
+    let next = applyPayload<ScheduleBlock>(remote, {
+      deletedAt: remote.deletedAt || undefined,
+    })
+    next.syncId = remote.syncId
+    next.pendingSync = false
+    delete (next as { id?: unknown }).id
+    if (local) {
+      if (!remote.deletedAt && !shouldApplyRemoteAgendaUpdate(remote, local)) continue
+      if (local.id == null) continue
+      next = preserveOmittedLocalFields(
+        local as unknown as Record<string, unknown>,
+        next as unknown as Record<string, unknown>,
+      ) as ScheduleBlock
+      if (remote.deletedAt) next.deletedAt = remote.deletedAt
+      next.pendingSync = false
+      await db.scheduleBlocks.update(local.id, next)
+      changed = true
+      continue
+    }
+    if (next.deletedAt) {
+      await db.scheduleBlocks.add(next)
+      changed = true
+      continue
+    }
+    await db.scheduleBlocks.add(next)
     changed = true
   }
   return changed
@@ -406,24 +523,63 @@ async function adoptLocalRecords(clinicId: string): Promise<void> {
   })
 }
 
-async function pushAllLocal(clinicId: string): Promise<{
+async function adoptAgendaRecords(clinicId: string): Promise<void> {
+  const { rowBelongsToClinicScope, normalizeClinicKey } = await import(
+    '@/services/clinicLocalIsolation'
+  )
+  const canonical = normalizeClinicKey(clinicId) || clinicId
+  await withRemotePullLock(async () => {
+    for (const row of await db.scheduleColumns.toArray()) {
+      if (row.clinicId && !rowBelongsToClinicScope(row.clinicId, clinicId)) continue
+      const patch: Partial<ScheduleColumn> = {}
+      if (!row.syncId) patch.syncId = row.id
+      if (!row.clinicId) patch.clinicId = canonical
+      if (Object.keys(patch).length > 0) await db.scheduleColumns.update(row.id, patch)
+    }
+    for (const row of await db.scheduleBlocks.toArray()) {
+      if (row.id == null) continue
+      if (row.clinicId && !rowBelongsToClinicScope(row.clinicId, clinicId)) continue
+      const patch: Partial<ScheduleBlock> = {}
+      if (!row.syncId) patch.syncId = generateId()
+      if (!row.clinicId) patch.clinicId = canonical
+      if (Object.keys(patch).length > 0) await db.scheduleBlocks.update(row.id, patch)
+    }
+  })
+}
+
+async function pushAllLocal(
+  clinicId: string,
+  options?: { keepalive?: boolean; agendaOnly?: boolean },
+): Promise<{
   ok: boolean
   acceptedPatients: number
   rejected: number
+  acceptedSyncIds: string[]
+  bodyBytes: number
 }> {
   const { rowBelongsToClinicScope, ensureClinicLocalIsolation } = await import(
     '@/services/clinicLocalIsolation'
   )
   await ensureClinicLocalIsolation(clinicId)
   await adoptLocalRecords(clinicId)
-  const [patientsRaw, appointmentsRaw] = await Promise.all([
-    db.patients.toArray(),
+  await adoptAgendaRecords(clinicId)
+
+  const [patientsRaw, appointmentsRaw, columnsRaw, blocksRaw] = await Promise.all([
+    options?.agendaOnly ? Promise.resolve([] as Patient[]) : db.patients.toArray(),
     db.appointments.toArray(),
+    db.scheduleColumns.toArray(),
+    db.scheduleBlocks.toArray(),
   ])
   const patients = patientsRaw.filter(
     (row) => !row.clinicId || rowBelongsToClinicScope(row.clinicId, clinicId),
   )
   const appointments = appointmentsRaw.filter(
+    (row) => !row.clinicId || rowBelongsToClinicScope(row.clinicId, clinicId),
+  )
+  const columns = columnsRaw.filter(
+    (row) => !row.clinicId || rowBelongsToClinicScope(row.clinicId, clinicId),
+  )
+  const blocks = blocksRaw.filter(
     (row) => !row.clinicId || rowBelongsToClinicScope(row.clinicId, clinicId),
   )
 
@@ -437,20 +593,43 @@ async function pushAllLocal(clinicId: string): Promise<{
     .map((row) => toSyncRecord(row, clinicId))
     .filter((row): row is ClinicalSyncRecord => row != null)
 
-  if (patientRecords.length === 0 && appointmentRecords.length === 0) {
-    return { ok: true, acceptedPatients: 0, rejected: 0 }
+  const columnRecords = columns
+    .map((row) => toSyncRecord({ ...row, syncId: row.syncId || row.id, clinicId }, clinicId))
+    .filter((row): row is ClinicalSyncRecord => row != null)
+
+  const blockRecords = blocks
+    .map((row) => toSyncRecord({ ...row, clinicId }, clinicId))
+    .filter((row): row is ClinicalSyncRecord => row != null)
+
+  if (
+    patientRecords.length === 0 &&
+    appointmentRecords.length === 0 &&
+    columnRecords.length === 0 &&
+    blockRecords.length === 0
+  ) {
+    return { ok: true, acceptedPatients: 0, rejected: 0, acceptedSyncIds: [], bodyBytes: 0 }
   }
+
+  const bodyObj = stripHeavyBinaryFields({
+    patients: patientRecords,
+    appointments: appointmentRecords,
+    scheduleColumns: columnRecords,
+    scheduleBlocks: blockRecords,
+  })
+  const bodyJson = JSON.stringify(bodyObj)
+  const bodyBytes = bodyJson.length
+
+  const { isKeepaliveSafePayload } = await import('@/utils/agendaEmergency')
+  const useKeepalive = Boolean(options?.keepalive) && isKeepaliveSafePayload(bodyJson)
 
   const { response, payload } = await syncFetch('/api/sync/clinical', {
     method: 'POST',
-    body: JSON.stringify(
-      stripHeavyBinaryFields({
-        patients: patientRecords,
-        appointments: appointmentRecords,
-      }),
-    ),
+    body: bodyJson,
+    ...(useKeepalive ? { keepalive: true } : {}),
   })
-  if (!response.ok) return { ok: false, acceptedPatients: 0, rejected: 0 }
+  if (!response.ok) {
+    return { ok: false, acceptedPatients: 0, rejected: 0, acceptedSyncIds: [], bodyBytes }
+  }
 
   const acceptedPatientSyncIds = new Set(
     (Array.isArray(payload?.accepted?.patientSyncIds)
@@ -464,43 +643,82 @@ async function pushAllLocal(clinicId: string): Promise<{
       : []
     ).map((id: unknown) => String(id)),
   )
+  const acceptedColumnSyncIds = new Set(
+    (Array.isArray(payload?.accepted?.scheduleColumnSyncIds)
+      ? payload.accepted.scheduleColumnSyncIds
+      : []
+    ).map((id: unknown) => String(id)),
+  )
+  const acceptedBlockSyncIds = new Set(
+    (Array.isArray(payload?.accepted?.scheduleBlockSyncIds)
+      ? payload.accepted.scheduleBlockSyncIds
+      : []
+    ).map((id: unknown) => String(id)),
+  )
   const acceptedPatients = Number(payload?.accepted?.patients) || 0
   const rejected = Number(payload?.accepted?.rejected) || 0
-  // Solo marca synced lo que el servidor confirmó. Si no hay lista de ids
-  // (API antigua), exige cero rechazos y al menos un aceptado.
   const legacySafe =
     acceptedPatientSyncIds.size === 0 &&
     acceptedAppointmentSyncIds.size === 0 &&
+    acceptedColumnSyncIds.size === 0 &&
+    acceptedBlockSyncIds.size === 0 &&
     rejected === 0 &&
     acceptedPatients >= patientRecords.length
 
   const now = new Date().toISOString()
+  const acceptedSyncIds: string[] = []
   await withRemotePullLock(async () => {
     for (const row of patients) {
       if (row.id == null) continue
       const syncId = String(row.syncId || '')
       if (!legacySafe && (!syncId || !acceptedPatientSyncIds.has(syncId))) continue
+      acceptedSyncIds.push(syncId)
       await db.patients.update(row.id, { pendingSync: false, lastSyncedAt: now, clinicId })
     }
     for (const row of appointments) {
       if (row.id == null) continue
       const syncId = String(row.syncId || '')
       if (!legacySafe && (!syncId || !acceptedAppointmentSyncIds.has(syncId))) continue
+      acceptedSyncIds.push(syncId)
       await db.appointments.update(row.id, {
         pendingSync: false,
         lastSyncedAt: now,
         clinicId,
       })
     }
+    for (const row of columns) {
+      const syncId = String(row.syncId || row.id || '')
+      if (!legacySafe && (!syncId || !acceptedColumnSyncIds.has(syncId))) continue
+      acceptedSyncIds.push(syncId)
+      await db.scheduleColumns.update(row.id, {
+        pendingSync: false,
+        lastSyncedAt: now,
+        clinicId,
+        syncId,
+      })
+    }
+    for (const row of blocks) {
+      if (row.id == null) continue
+      const syncId = String(row.syncId || '')
+      if (!legacySafe && (!syncId || !acceptedBlockSyncIds.has(syncId))) continue
+      acceptedSyncIds.push(syncId)
+      await db.scheduleBlocks.update(row.id, {
+        pendingSync: false,
+        lastSyncedAt: now,
+        clinicId,
+      })
+    }
   })
-  return { ok: true, acceptedPatients, rejected }
+  return { ok: true, acceptedPatients, rejected, acceptedSyncIds, bodyBytes }
 }
 
-/** Aplica pacientes, citas, historias y blobs del snapshot a IndexedDB. */
+/** Aplica pacientes, citas, sillas/bloqueos, historias y blobs del snapshot a IndexedDB. */
 export async function applyFullClinicPull(
   payload: {
     patients?: ClinicalSyncRecord[]
     appointments?: ClinicalSyncRecord[]
+    scheduleColumns?: ClinicalSyncRecord[]
+    scheduleBlocks?: ClinicalSyncRecord[]
     clinicalRecords?: unknown
     odontograms?: unknown
     diagnosticAids?: unknown
@@ -512,16 +730,320 @@ export async function applyFullClinicPull(
 ): Promise<boolean> {
   const patients = Array.isArray(payload.patients) ? payload.patients : []
   const appointments = Array.isArray(payload.appointments) ? payload.appointments : []
+  const scheduleColumns = Array.isArray(payload.scheduleColumns) ? payload.scheduleColumns : []
+  const scheduleBlocks = Array.isArray(payload.scheduleBlocks) ? payload.scheduleBlocks : []
   await withRemotePullLock(async () => {
     await mergePatients(patients)
     await mergeAppointments(appointments)
+    await mergeScheduleColumns(scheduleColumns)
+    await mergeScheduleBlocks(scheduleBlocks)
   })
   const extraChanged = await applyClinicSnapshot(payload as import('@/types/clinicalSync').ClinicalSyncPullResponse, {
     hydrateBlobs: options?.hydrateBlobs !== false,
   })
+  // Si falta una silla referenciada por citas, recrearla con el mismo id (no mutar citas).
+  try {
+    const { healOrphanAgendaColumnIds } = await import('@/utils/healAgendaColumns')
+    await healOrphanAgendaColumnIds()
+  } catch (error) {
+    console.warn('[Sync] healOrphanAgendaColumnIds falló:', error)
+  }
+  try {
+    await restoreAgendaEmergencyAfterPull({
+      appointments,
+      scheduleColumns,
+      scheduleBlocks,
+    })
+  } catch (error) {
+    console.warn('[Sync] restoreAgendaEmergencyAfterPull falló:', error)
+  }
   await syncCitasToLocalStorage()
   renderCitas()
-  return extraChanged || patients.length > 0 || appointments.length > 0
+  return (
+    extraChanged ||
+    patients.length > 0 ||
+    appointments.length > 0 ||
+    scheduleColumns.length > 0 ||
+    scheduleBlocks.length > 0
+  )
+}
+
+export type PushAgendaNowResult = {
+  ok: boolean
+  timedOut?: boolean
+  usedKeepalive?: boolean
+  wroteEmergency?: boolean
+  acceptedSyncIds: string[]
+  error?: string
+}
+
+/** Estima bytes del POST agenda-only (para decidir emergency-before-push). */
+async function estimateAgendaPushBodyBytes(clinicId: string): Promise<number> {
+  const { rowBelongsToClinicScope } = await import('@/services/clinicLocalIsolation')
+  await adoptAgendaRecords(clinicId)
+  const [appointments, columns, blocks] = await Promise.all([
+    db.appointments.toArray(),
+    db.scheduleColumns.toArray(),
+    db.scheduleBlocks.toArray(),
+  ])
+  const appointmentRecords = (
+    await Promise.all(
+      appointments
+        .filter((row) => !row.clinicId || rowBelongsToClinicScope(row.clinicId, clinicId))
+        .map((row) => withPatientSyncId({ ...row, clinicId })),
+    )
+  )
+    .map((row) => toSyncRecord(row, clinicId))
+    .filter((row): row is ClinicalSyncRecord => row != null)
+  const columnRecords = columns
+    .filter((row) => !row.clinicId || rowBelongsToClinicScope(row.clinicId, clinicId))
+    .map((row) => toSyncRecord({ ...row, syncId: row.syncId || row.id, clinicId }, clinicId))
+    .filter((row): row is ClinicalSyncRecord => row != null)
+  const blockRecords = blocks
+    .filter((row) => !row.clinicId || rowBelongsToClinicScope(row.clinicId, clinicId))
+    .map((row) => toSyncRecord({ ...row, clinicId }, clinicId))
+    .filter((row): row is ClinicalSyncRecord => row != null)
+  const bodyJson = JSON.stringify(
+    stripHeavyBinaryFields({
+      patients: [],
+      appointments: appointmentRecords,
+      scheduleColumns: columnRecords,
+      scheduleBlocks: blockRecords,
+    }),
+  )
+  const { utf8ByteLength } = await import('@/utils/agendaEmergency')
+  return utf8ByteLength(bodyJson)
+}
+
+/**
+ * Push inmediato de agenda (citas + sillas + bloqueos).
+ * Si writeEmergencyOnFailure: persiste mhd_agenda_emergency ANTES del push cuando
+ * el payload supera ~48 KiB (keepalive no fiable) o no hay red; también tras
+ * fallo/timeout — siempre antes de que el caller haga purge.
+ */
+export async function pushAgendaNow(options?: {
+  keepalive?: boolean
+  timeoutMs?: number
+  writeEmergencyOnFailure?: boolean
+}): Promise<PushAgendaNowResult> {
+  const clinicId = getCurrentClinicId()
+  if (!clinicId) {
+    return { ok: false, acceptedSyncIds: [], error: 'Sin clinicId de sesión' }
+  }
+  const timeoutMs = options?.timeoutMs ?? CLINICAL_SYNC_FETCH_TIMEOUT_MS
+  const wantEmergency = options?.writeEmergencyOnFailure !== false
+  let wroteEmergency = false
+
+  const persistEmergencyFirst = async (reason: string) => {
+    if (!wantEmergency) return
+    console.warn('[agenda] Persistiendo mhd_agenda_emergency:', reason)
+    await writePendingAgendaEmergency(clinicId)
+    wroteEmergency = true
+  }
+
+  try {
+    const offline =
+      typeof navigator !== 'undefined' && navigator.onLine === false
+    if (offline) {
+      await persistEmergencyFirst('offline-before-push')
+    } else if (wantEmergency) {
+      const bytes = await estimateAgendaPushBodyBytes(clinicId)
+      const { AGENDA_KEEPALIVE_MAX_BYTES } = await import('@/utils/agendaEmergency')
+      if (bytes > AGENDA_KEEPALIVE_MAX_BYTES) {
+        await persistEmergencyFirst(`payload-${bytes}b-exceeds-keepalive`)
+      }
+    }
+
+    const raced = await Promise.race([
+      pushAllLocal(clinicId, { keepalive: options?.keepalive, agendaOnly: true }).then((result) => ({
+        timedOut: false as const,
+        result,
+      })),
+      new Promise<{ timedOut: true }>((resolve) => {
+        window.setTimeout(() => resolve({ timedOut: true }), timeoutMs)
+      }),
+    ])
+    if (raced.timedOut) {
+      await persistEmergencyFirst('push-timeout')
+      return {
+        ok: false,
+        timedOut: true,
+        wroteEmergency,
+        acceptedSyncIds: [],
+        error: 'Timeout al subir la agenda',
+      }
+    }
+    if (!raced.result.ok) {
+      await persistEmergencyFirst('push-rejected')
+      return {
+        ok: false,
+        wroteEmergency,
+        acceptedSyncIds: [],
+        error: 'El servidor rechazó el push de agenda',
+      }
+    }
+    const { pruneAgendaEmergency } = await import('@/utils/agendaEmergency')
+    pruneAgendaEmergency(raced.result.acceptedSyncIds)
+    return {
+      ok: true,
+      usedKeepalive: Boolean(options?.keepalive) && raced.result.bodyBytes <= 48 * 1024,
+      wroteEmergency,
+      acceptedSyncIds: raced.result.acceptedSyncIds,
+    }
+  } catch (error) {
+    await persistEmergencyFirst('push-exception').catch(() => undefined)
+    return {
+      ok: false,
+      wroteEmergency,
+      acceptedSyncIds: [],
+      error: error instanceof Error ? error.message : 'No se pudo subir la agenda',
+    }
+  }
+}
+
+/** Público: snapshot de emergencia de filas pending (logout/purge/tests). */
+export async function ensureAgendaEmergencySnapshot(clinicId?: string): Promise<boolean> {
+  const id = clinicId || getCurrentClinicId()
+  if (!id) return false
+  await writePendingAgendaEmergency(id)
+  const { readAgendaEmergency } = await import('@/utils/agendaEmergency')
+  return Boolean(readAgendaEmergency()?.rows?.length)
+}
+
+async function writePendingAgendaEmergency(clinicId: string): Promise<void> {
+  const {
+    writeAgendaEmergency,
+    emergencyRowFromSyncRecord,
+  } = await import('@/utils/agendaEmergency')
+  const { rowBelongsToClinicScope } = await import('@/services/clinicLocalIsolation')
+  await adoptAgendaRecords(clinicId)
+  const [appointments, columns, blocks] = await Promise.all([
+    db.appointments.toArray(),
+    db.scheduleColumns.toArray(),
+    db.scheduleBlocks.toArray(),
+  ])
+  const rows = [
+    ...appointments
+      .filter(
+        (row) =>
+          (row.pendingSync === true || !row.lastSyncedAt) &&
+          (!row.clinicId || rowBelongsToClinicScope(row.clinicId, clinicId)),
+      )
+      .map((row) => {
+        const record = toSyncRecord({ ...row, clinicId }, clinicId)
+        return record ? emergencyRowFromSyncRecord('appointment', record) : null
+      }),
+    ...columns
+      .filter(
+        (row) =>
+          (row.pendingSync === true || !row.lastSyncedAt) &&
+          (!row.clinicId || rowBelongsToClinicScope(row.clinicId, clinicId)),
+      )
+      .map((row) => {
+        const record = toSyncRecord(
+          { ...row, syncId: row.syncId || row.id, clinicId },
+          clinicId,
+        )
+        return record ? emergencyRowFromSyncRecord('scheduleColumn', record) : null
+      }),
+    ...blocks
+      .filter(
+        (row) =>
+          (row.pendingSync === true || !row.lastSyncedAt) &&
+          (!row.clinicId || rowBelongsToClinicScope(row.clinicId, clinicId)),
+      )
+      .map((row) => {
+        const record = toSyncRecord({ ...row, clinicId }, clinicId)
+        return record ? emergencyRowFromSyncRecord('scheduleBlock', record) : null
+      }),
+  ].filter((row): row is NonNullable<typeof row> => row != null)
+
+  if (rows.length === 0) return
+  writeAgendaEmergency({
+    timestamp: new Date().toISOString(),
+    clinicId,
+    rows,
+  })
+}
+
+/** Restaura emergency stamp-aware tras pull; borra syncIds confirmados. */
+export async function restoreAgendaEmergencyAfterPull(remoteMaps: {
+  appointments?: ClinicalSyncRecord[]
+  scheduleColumns?: ClinicalSyncRecord[]
+  scheduleBlocks?: ClinicalSyncRecord[]
+}): Promise<number> {
+  const {
+    readAgendaEmergency,
+    shouldApplyEmergencyRow,
+    syncRecordFromEmergencyRow,
+    pruneAgendaEmergency,
+  } = await import('@/utils/agendaEmergency')
+  const snap = readAgendaEmergency()
+  if (!snap) return 0
+  const clinicId = getCurrentClinicId() || snap.clinicId
+  if (!clinicId || snap.clinicId !== clinicId) return 0
+
+  const remoteByEntity = {
+    appointment: new Map((remoteMaps.appointments || []).map((r) => [r.syncId, r])),
+    scheduleColumn: new Map((remoteMaps.scheduleColumns || []).map((r) => [r.syncId, r])),
+    scheduleBlock: new Map((remoteMaps.scheduleBlocks || []).map((r) => [r.syncId, r])),
+  }
+
+  const appts: ClinicalSyncRecord[] = []
+  const cols: ClinicalSyncRecord[] = []
+  const blks: ClinicalSyncRecord[] = []
+  const confirmed: string[] = []
+
+  for (const row of snap.rows) {
+    const remote = remoteByEntity[row.entity].get(row.syncId) || null
+    let local:
+      | { updatedAt?: string; deletedAt?: string; serverUpdatedAt?: string }
+      | null
+      | undefined = null
+    if (row.entity === 'appointment') {
+      local = (await db.appointments.where('syncId').equals(row.syncId).first()) || null
+    } else if (row.entity === 'scheduleColumn') {
+      local = (await db.scheduleColumns.get(row.syncId)) || null
+    } else {
+      local = (await db.scheduleBlocks.filter((b) => b.syncId === row.syncId).first()) || null
+    }
+
+    const remoteStamp = remote
+      ? {
+          updatedAt: remote.updatedAt,
+          deletedAt: remote.deletedAt,
+          serverUpdatedAt: (remote as { serverUpdatedAt?: string }).serverUpdatedAt,
+        }
+      : null
+
+    if (remote && stampOf(remote) >= stampOf(row)) {
+      confirmed.push(row.syncId)
+      continue
+    }
+    if (!shouldApplyEmergencyRow(row, local, remoteStamp)) {
+      continue
+    }
+
+    const record = syncRecordFromEmergencyRow(row, clinicId)
+    if (row.entity === 'appointment') appts.push(record)
+    else if (row.entity === 'scheduleColumn') cols.push(record)
+    else blks.push(record)
+  }
+
+  if (appts.length || cols.length || blks.length) {
+    await withRemotePullLock(async () => {
+      if (appts.length) await mergeAppointments(appts)
+      if (cols.length) await mergeScheduleColumns(cols)
+      if (blks.length) await mergeScheduleBlocks(blks)
+    })
+    const pushed = await pushAllLocal(clinicId, { agendaOnly: true }).catch(() => null)
+    if (pushed?.ok) pruneAgendaEmergency([...pushed.acceptedSyncIds, ...confirmed])
+    else if (confirmed.length) pruneAgendaEmergency(confirmed)
+    return appts.length + cols.length + blks.length
+  }
+
+  if (confirmed.length > 0) pruneAgendaEmergency(confirmed)
+  return 0
 }
 
 /**

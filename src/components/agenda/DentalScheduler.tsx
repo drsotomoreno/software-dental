@@ -86,14 +86,23 @@ export function DentalScheduler({
 
   if (columns.length === 0) {
     return (
-      <div className="card text-center text-sm text-slate-500">
-        No hay sillas configuradas. Use &quot;Gestionar sillas&quot; para agregar consultorios.
+      <div className="card space-y-3 p-4" aria-busy="true">
+        <div className="h-4 w-48 animate-pulse rounded bg-slate-200" />
+        <div className="grid grid-cols-3 gap-2">
+          <div className="h-8 animate-pulse rounded bg-slate-100" />
+          <div className="h-8 animate-pulse rounded bg-slate-100" />
+          <div className="h-8 animate-pulse rounded bg-slate-100" />
+        </div>
+        <p className="text-center text-sm text-slate-500">
+          Preparando sillas de la agenda…
+        </p>
       </div>
     )
   }
 
   return (
     <div
+      key={`scheduler-cols-${columns.map((c) => c.id).join('|')}`}
       className="card overflow-hidden p-0 agenda-scheduler-root"
       onContextMenu={(e) => e.preventDefault()}
     >

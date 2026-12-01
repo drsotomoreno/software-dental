@@ -1,0 +1,114 @@
+/** Reglas puras de merge / heal de agenda (testeables sin Dexie). */
+
+/** Pure: ids de silla referenciados por citas/bloqueos activos que faltan en known. */
+export function planMissingScheduleColumnIds(
+  knownColumnIds: Iterable<string>,
+  referencedColumnIds: Iterable<string | undefined | null>,
+): string[] {
+  const known = new Set(
+    [...knownColumnIds].map((id) => String(id || '').trim()).filter(Boolean),
+  )
+  const missing = new Set<string>()
+  for (const raw of referencedColumnIds) {
+    const id = String(raw || '').trim()
+    if (!id || known.has(id)) continue
+    missing.add(id)
+  }
+  return [...missing]
+}
+
+/**
+ * Stamp LWW de agenda — mismo criterio que server clinicalSyncStore.stamp:
+ * max(deletedAt, updatedAt). No usa serverUpdatedAt (el servidor tampoco).
+ */
+export function agendaLwwStamp(value: {
+  updatedAt?: string | null
+  deletedAt?: string | null
+}): number {
+  const deleted = Date.parse(String(value.deletedAt || '')) || 0
+  const updated = Date.parse(String(value.updatedAt || '')) || 0
+  return Math.max(deleted, updated)
+}
+
+/** @deprecated alias; preferir agendaLwwStamp para simetría servidor. */
+export function stampOfAgendaEntity(value: {
+  updatedAt?: string | null
+  deletedAt?: string | null
+  serverUpdatedAt?: string | null
+}): number {
+  return agendaLwwStamp(value)
+}
+
+/** Marca de tumba remota: solo deletedAt / serverUpdatedAt (no updatedAt genérico). */
+export function remoteTombstoneStamp(remote: {
+  deletedAt?: string | null
+  serverUpdatedAt?: string | null
+}): number {
+  const deleted = Date.parse(String(remote.deletedAt || '')) || 0
+  const server = Date.parse(String(remote.serverUpdatedAt || '')) || 0
+  return Math.max(deleted, server)
+}
+
+/** Antigüedad del cambio local pendiente: updatedAt / deletedAt. */
+export function localPendingEditStamp(local: {
+  updatedAt?: string | null
+  deletedAt?: string | null
+}): number {
+  return agendaLwwStamp(local)
+}
+
+/**
+ * ¿Debe el pull aplicar el remoto sobre el local?
+ * Simétrico a server `stamp(next) >= stamp(prev)`: empate → remoto gana.
+ */
+export function shouldApplyRemoteAgendaUpdate(
+  remote: { updatedAt?: string | null; deletedAt?: string | null },
+  local: { updatedAt?: string | null; deletedAt?: string | null },
+): boolean {
+  return agendaLwwStamp(remote) >= agendaLwwStamp(local)
+}
+
+/**
+ * pendingSync local protege edits en vuelo frente a pull.
+ *
+ * Tumba remota (deletedAt/serverUpdatedAt) vs edit local (updatedAt):
+ * - tumba >= local → aplicar remoto (no skip) — empate alineado al servidor
+ * - local estrictamente más nuevo → conservar pendingSync (skip)
+ *
+ * Sin tumba remota: skip siempre si pendingSync (el LWW normal no aplica aquí;
+ * quien llama usa shouldApplyRemoteAgendaUpdate cuando no hay pending).
+ */
+export function mergeShouldSkipLocal(
+  local:
+    | { pendingSync?: boolean; updatedAt?: string; deletedAt?: string }
+    | undefined,
+  remote?: {
+    updatedAt?: string
+    deletedAt?: string | null
+    serverUpdatedAt?: string | null
+  } | null,
+): boolean {
+  if (!local?.pendingSync) return false
+  if (!remote?.deletedAt) return true
+
+  const tombstoneAt = remoteTombstoneStamp(remote)
+  const localAt = localPendingEditStamp(local)
+  // >= : mismo criterio de empate que el servidor (entrante/remoto gana).
+  if (tombstoneAt >= localAt) return false
+  return true
+}
+
+/**
+ * Tumba local bloquea remoto vivo (o tumba más vieja).
+ * Empate: no bloquea — deja que shouldApplyRemoteAgendaUpdate / merge
+ * apliquen el remoto (simétrico a servidor >=).
+ */
+export function localTombstoneBlocksRemote(
+  local?: { deletedAt?: string; updatedAt?: string } | null,
+  remote?: { deletedAt?: string | null; updatedAt?: string; serverUpdatedAt?: string | null } | null,
+): boolean {
+  if (!local?.deletedAt) return false
+  if (!remote) return true
+  // Solo bloquea si la tumba local es estrictamente más nueva.
+  return agendaLwwStamp(local) > agendaLwwStamp(remote)
+}

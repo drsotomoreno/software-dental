@@ -58,13 +58,15 @@ function emitSnapshotPushed(clinicId, payload, accepted) {
 }
 
 const STORE_FILE = join(config.dataDir, 'clinical-sync.json')
-/** Índice liviano: patients, appointments y metadatos de exámenes (pull full=0 sin parsear ~83MB). */
+/** Índice liviano: patients, appointments, sillas/bloqueos y metadatos de exámenes (pull full=0). */
 const META_FILE = join(config.dataDir, 'clinical-sync-meta.json')
 const STORE_KEY = 'clinical-sync'
 
 const ENTITY_MAPS = [
   'patients',
   'appointments',
+  'scheduleColumns',
+  'scheduleBlocks',
   'clinicalRecords',
   'odontograms',
   'diagnosticAids',
@@ -81,6 +83,8 @@ function emptyClinic() {
   return {
     patients: {},
     appointments: {},
+    scheduleColumns: {},
+    scheduleBlocks: {},
     clinicalRecords: {},
     odontograms: {},
     diagnosticAids: {},
@@ -682,6 +686,14 @@ function buildMetaFromStore(store, sourceStat = null) {
         clinic.appointments && typeof clinic.appointments === 'object'
           ? clinic.appointments
           : {},
+      scheduleColumns:
+        clinic.scheduleColumns && typeof clinic.scheduleColumns === 'object'
+          ? clinic.scheduleColumns
+          : {},
+      scheduleBlocks:
+        clinic.scheduleBlocks && typeof clinic.scheduleBlocks === 'object'
+          ? clinic.scheduleBlocks
+          : {},
       diagnosticAids: metaDiagnosticAids(clinic),
     }
   }
@@ -764,36 +776,25 @@ export class SyncMetaMissingError extends Error {
   }
 }
 
-/** Fusiona patients, appointments y metadatos de exámenes desde el índice (sin drafts/historias). */
+/** Fusiona patients, appointments, sillas/bloqueos y metadatos de exámenes desde el índice. */
 function mergeMetaClinicBuckets(meta, ids) {
   const clinic = emptyClinic()
   const clinics = meta?.clinics && typeof meta.clinics === 'object' ? meta.clinics : {}
+  const mergeMap = (target, source) => {
+    for (const [syncId, record] of Object.entries(source || {})) {
+      if (!record) continue
+      const prev = target[syncId]
+      target[syncId] = prev ? (stamp(record) >= stamp(prev) ? record : prev) : record
+    }
+  }
   for (const id of ids) {
     const bucket = clinics[id]
     if (!bucket || typeof bucket !== 'object') continue
-    for (const [syncId, record] of Object.entries(bucket.patients || {})) {
-      if (!record) continue
-      const prev = clinic.patients[syncId]
-      clinic.patients[syncId] = prev ? (stamp(record) >= stamp(prev) ? record : prev) : record
-    }
-    for (const [syncId, record] of Object.entries(bucket.appointments || {})) {
-      if (!record) continue
-      const prev = clinic.appointments[syncId]
-      clinic.appointments[syncId] = prev
-        ? stamp(record) >= stamp(prev)
-          ? record
-          : prev
-        : record
-    }
-    for (const [syncId, record] of Object.entries(bucket.diagnosticAids || {})) {
-      if (!record) continue
-      const prev = clinic.diagnosticAids[syncId]
-      clinic.diagnosticAids[syncId] = prev
-        ? stamp(record) >= stamp(prev)
-          ? record
-          : prev
-        : record
-    }
+    mergeMap(clinic.patients, bucket.patients)
+    mergeMap(clinic.appointments, bucket.appointments)
+    mergeMap(clinic.scheduleColumns, bucket.scheduleColumns)
+    mergeMap(clinic.scheduleBlocks, bucket.scheduleBlocks)
+    mergeMap(clinic.diagnosticAids, bucket.diagnosticAids)
   }
   return clinic
 }
@@ -1332,6 +1333,8 @@ export async function pullClinicSnapshot(clinicId, aliasIds = [], options = {}) 
   const empty = {
     patients: [],
     appointments: [],
+    scheduleColumns: [],
+    scheduleBlocks: [],
     clinicalRecords: [],
     odontograms: [],
     diagnosticAids: [],
@@ -1373,6 +1376,8 @@ export async function pullClinicSnapshot(clinicId, aliasIds = [], options = {}) 
       ...empty,
       patients: Object.values(clinic.patients).filter(Boolean),
       appointments: Object.values(clinic.appointments).filter(Boolean),
+      scheduleColumns: Object.values(clinic.scheduleColumns).filter(Boolean),
+      scheduleBlocks: Object.values(clinic.scheduleBlocks).filter(Boolean),
       diagnosticAids: listedDiagnosticAids(clinic),
       slim: true,
     }
@@ -1410,6 +1415,8 @@ export async function pullClinicSnapshot(clinicId, aliasIds = [], options = {}) 
     stripListingHeavyStrings({
       patients,
       appointments,
+      scheduleColumns: Object.values(clinic.scheduleColumns).filter(Boolean),
+      scheduleBlocks: Object.values(clinic.scheduleBlocks).filter(Boolean),
       clinicalRecords: Object.values(clinic.clinicalRecords).filter(Boolean),
       odontograms: Object.values(clinic.odontograms).filter(Boolean),
       diagnosticAids: listedDiagnosticAids(clinic),
@@ -1422,19 +1429,30 @@ export async function pullClinicSnapshot(clinicId, aliasIds = [], options = {}) 
   )
 }
 
-export async function pushClinicalRecords(clinicId, patients = [], appointments = [], aliasIds = []) {
+export async function pushClinicalRecords(
+  clinicId,
+  patients = [],
+  appointments = [],
+  aliasIds = [],
+  scheduleColumns = [],
+  scheduleBlocks = [],
+) {
   const result = await pushClinicSnapshot(
     clinicId,
-    { patients, appointments },
+    { patients, appointments, scheduleColumns, scheduleBlocks },
     aliasIds,
   )
   return {
     accepted: {
       patients: result.accepted.patients,
       appointments: result.accepted.appointments,
+      scheduleColumns: result.accepted.scheduleColumns,
+      scheduleBlocks: result.accepted.scheduleBlocks,
       rejected: result.accepted.rejected || 0,
       patientSyncIds: result.accepted.patientSyncIds || [],
       appointmentSyncIds: result.accepted.appointmentSyncIds || [],
+      scheduleColumnSyncIds: result.accepted.scheduleColumnSyncIds || [],
+      scheduleBlockSyncIds: result.accepted.scheduleBlockSyncIds || [],
     },
     serverTime: result.serverTime,
   }
@@ -1445,6 +1463,8 @@ export async function pushClinicSnapshot(clinicId, body = {}, aliasIds = []) {
   const emptyAccepted = {
     patients: 0,
     appointments: 0,
+    scheduleColumns: 0,
+    scheduleBlocks: 0,
     clinicalRecords: 0,
     odontograms: 0,
     diagnosticAids: 0,
@@ -1455,6 +1475,8 @@ export async function pushClinicSnapshot(clinicId, body = {}, aliasIds = []) {
     rejected: 0,
     patientSyncIds: [],
     appointmentSyncIds: [],
+    scheduleColumnSyncIds: [],
+    scheduleBlockSyncIds: [],
     draftSyncIds: [],
     draftRevisions: {},
     rejectedDraftSyncIds: [],
@@ -1539,6 +1561,44 @@ export async function pushClinicSnapshot(clinicId, body = {}, aliasIds = []) {
           '[Sync] Módulo WhatsApp sync no disponible:',
           error instanceof Error ? error.message : error,
         )
+      }
+    }
+
+    mergeIncomingMap(
+      clinic.scheduleColumns,
+      body.scheduleColumns,
+      canonical,
+      'scheduleColumns',
+      accepted,
+      aliasIds,
+    )
+    if (Array.isArray(body.scheduleColumns)) {
+      for (const raw of body.scheduleColumns) {
+        const record = normalizeRecord(raw, canonical)
+        if (!record) continue
+        if (!clinicKeyInScope(rawClinicId(raw), canonical, aliasIds)) continue
+        if (clinic.scheduleColumns[record.syncId]) {
+          accepted.scheduleColumnSyncIds.push(record.syncId)
+        }
+      }
+    }
+
+    mergeIncomingMap(
+      clinic.scheduleBlocks,
+      body.scheduleBlocks,
+      canonical,
+      'scheduleBlocks',
+      accepted,
+      aliasIds,
+    )
+    if (Array.isArray(body.scheduleBlocks)) {
+      for (const raw of body.scheduleBlocks) {
+        const record = normalizeRecord(raw, canonical)
+        if (!record) continue
+        if (!clinicKeyInScope(rawClinicId(raw), canonical, aliasIds)) continue
+        if (clinic.scheduleBlocks[record.syncId]) {
+          accepted.scheduleBlockSyncIds.push(record.syncId)
+        }
       }
     }
     const rejectedDraftSyncIds = []

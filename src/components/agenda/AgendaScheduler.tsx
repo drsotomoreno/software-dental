@@ -116,6 +116,23 @@ export function AgendaScheduler() {
     reorderColumn,
   } = useScheduleColumns()
 
+  // Seed sillas si Dexie está vacío; luego heal recrea sillas por id (sin mutar citas).
+  useEffect(() => {
+    if (columnsLoading) return
+    void (async () => {
+      try {
+        if (columns.length === 0) {
+          const { seedDefaultColumns } = await import('@/hooks/useScheduleColumns')
+          await seedDefaultColumns()
+        }
+        const { healOrphanAgendaColumnIds } = await import('@/utils/healAgendaColumns')
+        await healOrphanAgendaColumnIds()
+      } catch (error) {
+        console.warn('[agenda] seed/heal columnas:', error)
+      }
+    })()
+  }, [columnsLoading, columns.length])
+
   const parsedDate = parseISO(`${currentDate}T12:00:00`)
 
   const dateRange = useMemo(() => {

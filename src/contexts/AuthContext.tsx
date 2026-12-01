@@ -267,11 +267,19 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
   const login = useCallback(async (identifier: string, password: string) => {
     const raw = identifier.trim()
+    // Correo si contiene @ (sin exigir formato estricto); si no, se trata como cédula.
     const isEmail = raw.includes('@')
     const normalizedEmail = isEmail ? raw.toLowerCase() : ''
     const documentNumber = isEmail ? '' : raw.replace(/\D/g, '')
     const passwordValue = password.trim()
     const masterLogin = isMasterCredentials(normalizedEmail, passwordValue)
+
+    if (!passwordValue || (!normalizedEmail && documentNumber.length < 6)) {
+      return {
+        ok: false as const,
+        error: 'Indique su correo electrónico o número de cédula, y su contraseña.',
+      }
+    }
 
     const completeApiLogin = (token: string, incoming: ApiSubscriptionUser) =>
       bootstrapApiSession(token, incoming, passwordValue)
@@ -282,8 +290,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
         body: JSON.stringify(
           isEmail
-            ? { email: normalizedEmail, password: passwordValue }
-            : { documentNumber, password: passwordValue },
+            ? { identifier: normalizedEmail, email: normalizedEmail, password: passwordValue }
+            : { identifier: documentNumber, documentNumber, password: passwordValue },
         ),
       })
       const payload = await response.json().catch(() => ({}))
@@ -344,7 +352,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         })
         return {
           ok: false as const,
-          error: apiError || 'Documento o contraseña incorrectos.',
+          error: apiError || 'Correo/cédula o contraseña incorrectos.',
         }
       }
     } catch {
@@ -379,13 +387,17 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         : null
 
     try {
-      // Sync previo best-effort: tope 2s; nunca bloquea el cierre.
-      const { guardClinicalLogout } = await import('@/services/clinicalLogoutGuard')
+      // Sync agenda + clínico best-effort: tope 10s; emergency si falla; no bloquea el cierre.
+      const { guardClinicalLogout, LOGOUT_AGENDA_SYNC_TIMEOUT_MS } = await import(
+        '@/services/clinicalLogoutGuard'
+      )
       await Promise.race([
         guardClinicalLogout().catch((error) => {
           console.error('[auth] sync previo al logout falló:', error)
         }),
-        new Promise<void>((resolve) => window.setTimeout(resolve, 2000)),
+        new Promise<void>((resolve) =>
+          window.setTimeout(resolve, LOGOUT_AGENDA_SYNC_TIMEOUT_MS + 500),
+        ),
       ])
 
       if (user) {

@@ -1,5 +1,6 @@
 import { getAppointmentPosition, timeToMinutes } from '@/constants/procedures'
 import type { ScheduleBlock } from '@/types/scheduleBlock'
+import { isActiveScheduleBlock } from '@/types/scheduleBlock'
 
 export interface BlockSegment {
   block: ScheduleBlock
@@ -12,7 +13,10 @@ export function filterBlocksByDateRange(
   startDate: string,
   endDate: string,
 ): ScheduleBlock[] {
-  return blocks.filter((block) => block.date >= startDate && block.date <= endDate)
+  return blocks.filter(
+    (block) =>
+      isActiveScheduleBlock(block) && block.date >= startDate && block.date <= endDate,
+  )
 }
 
 function appliesToColumn(block: ScheduleBlock, columnId: string): boolean {

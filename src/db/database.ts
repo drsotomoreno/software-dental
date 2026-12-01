@@ -950,6 +950,12 @@ export class DentalDatabase extends Dexie {
       emrV2Outbox:
         '++id, idempotencyKey, patientSyncId, kind, status, createdAt, updatedAt, [status+createdAt]',
     })
+
+    // v40 — agenda durable: índices de sync en sillas y bloqueos.
+    this.version(40).stores({
+      scheduleColumns: 'id, order, name, syncId, clinicId, pendingSync',
+      scheduleBlocks: '++id, date, type, columnId, syncId, clinicId, pendingSync',
+    })
   }
 }
 
@@ -1262,19 +1268,40 @@ database.diagnosticAids.hook('updating', (mods, _primKey, obj) => {
 registerDentalDatabaseHooks(db)
 
 async function seedDefaultColumns(): Promise<void> {
-
   const count = await db.scheduleColumns.count()
   if (count > 0) return
 
+  const { DEFAULT_SCHEDULE_COLUMN_IDS } = await import('@/utils/healAgendaColumns')
   const now = new Date().toISOString()
   const defaults = [
-    { name: 'Silla 1', order: 0 },
-    { name: 'Silla 2', order: 1 },
-    { name: 'Consultorio 3', order: 2 },
+    { id: DEFAULT_SCHEDULE_COLUMN_IDS[0], name: 'Silla 1', order: 0 },
+    { id: DEFAULT_SCHEDULE_COLUMN_IDS[1], name: 'Silla 2', order: 1 },
+    { id: DEFAULT_SCHEDULE_COLUMN_IDS[2], name: 'Consultorio 3', order: 2 },
   ]
 
+  const clinicId = (() => {
+    try {
+      return getCurrentClinicId() || undefined
+    } catch {
+      return undefined
+    }
+  })()
   for (const col of defaults) {
-    await db.scheduleColumns.add({ ...col, id: generateId(), createdAt: now, updatedAt: now })
+    await db.scheduleColumns.add({
+      ...col,
+      syncId: col.id,
+      clinicId,
+      createdAt: now,
+      updatedAt: now,
+      pendingSync: Boolean(clinicId),
+    })
+  }
+
+  try {
+    const { healOrphanAgendaColumnIds } = await import('@/utils/healAgendaColumns')
+    await healOrphanAgendaColumnIds()
+  } catch {
+    /* no bloquear seed */
   }
 }
 

@@ -1,33 +1,59 @@
 import { useLiveQuery } from 'dexie-react-hooks'
 import { db } from '@/db/database'
+import { getCurrentClinicId } from '@/services/clinicalSyncState'
 import { generateId } from '@/utils'
+import { isActiveScheduleColumn } from '@/types/appointment'
+
+async function pushAgendaBestEffort(): Promise<void> {
+  try {
+    const { pushAgendaNow } = await import('@/services/clinicalSyncService')
+    await pushAgendaNow({ writeEmergencyOnFailure: true })
+  } catch (error) {
+    console.warn('[agenda] pushAgendaNow (sillas) falló:', error)
+  }
+}
 
 export function useScheduleColumns() {
-  const columns = useLiveQuery(() =>
-    db.scheduleColumns.orderBy('order').toArray(),
-  )
+  const columns = useLiveQuery(async () => {
+    const all = await db.scheduleColumns.orderBy('order').toArray()
+    return all.filter(isActiveScheduleColumn)
+  })
 
   const addColumn = async (name: string) => {
+    const clinicId = getCurrentClinicId()
+    if (!clinicId) throw new Error('Inicie sesión para gestionar sillas.')
     const all = await db.scheduleColumns.orderBy('order').toArray()
     const now = new Date().toISOString()
     const maxOrder = all.length > 0 ? Math.max(...all.map((c) => c.order)) : -1
+    const id = generateId()
     await db.scheduleColumns.add({
-      id: generateId(),
+      id,
+      syncId: id,
       name,
       order: maxOrder + 1,
+      clinicId,
       createdAt: now,
       updatedAt: now,
+      pendingSync: true,
     })
+    await pushAgendaBestEffort()
   }
 
   const renameColumn = async (id: string, name: string) => {
+    const clinicId = getCurrentClinicId()
+    if (!clinicId) throw new Error('Inicie sesión para gestionar sillas.')
     await db.scheduleColumns.update(id, {
       name,
+      clinicId,
       updatedAt: new Date().toISOString(),
+      pendingSync: true,
     })
+    await pushAgendaBestEffort()
   }
 
   const deleteColumn = async (id: string) => {
+    const clinicId = getCurrentClinicId()
+    if (!clinicId) throw new Error('Inicie sesión para gestionar sillas.')
     const appointmentsInColumn = await db.appointments
       .where('columnId')
       .equals(id)
@@ -36,11 +62,23 @@ export function useScheduleColumns() {
     if (appointmentsInColumn > 0) {
       throw new Error('No se puede eliminar una silla con citas programadas.')
     }
-    await db.scheduleColumns.delete(id)
+    const now = new Date().toISOString()
+    await db.scheduleColumns.update(id, {
+      deletedAt: now,
+      updatedAt: now,
+      clinicId,
+      pendingSync: true,
+      syncId: id,
+    })
+    await pushAgendaBestEffort()
   }
 
   const reorderColumn = async (id: string, direction: 'up' | 'down') => {
-    const all = await db.scheduleColumns.orderBy('order').toArray()
+    const clinicId = getCurrentClinicId()
+    if (!clinicId) throw new Error('Inicie sesión para gestionar sillas.')
+    const all = (await db.scheduleColumns.orderBy('order').toArray()).filter(
+      isActiveScheduleColumn,
+    )
     const idx = all.findIndex((c) => c.id === id)
     if (idx < 0) return
 
@@ -52,9 +90,20 @@ export function useScheduleColumns() {
     const now = new Date().toISOString()
 
     await db.transaction('rw', db.scheduleColumns, async () => {
-      await db.scheduleColumns.update(current.id, { order: swap.order, updatedAt: now })
-      await db.scheduleColumns.update(swap.id, { order: current.order, updatedAt: now })
+      await db.scheduleColumns.update(current.id, {
+        order: swap.order,
+        updatedAt: now,
+        clinicId,
+        pendingSync: true,
+      })
+      await db.scheduleColumns.update(swap.id, {
+        order: current.order,
+        updatedAt: now,
+        clinicId,
+        pendingSync: true,
+      })
     })
+    await pushAgendaBestEffort()
   }
 
   return {
@@ -71,14 +120,23 @@ export async function seedDefaultColumns(): Promise<void> {
   const count = await db.scheduleColumns.count()
   if (count > 0) return
 
+  const { DEFAULT_SCHEDULE_COLUMN_IDS } = await import('@/utils/healAgendaColumns')
+  const clinicId = getCurrentClinicId() || undefined
   const now = new Date().toISOString()
   const defaults = [
-    { name: 'Silla 1', order: 0 },
-    { name: 'Silla 2', order: 1 },
-    { name: 'Consultorio 3', order: 2 },
+    { id: DEFAULT_SCHEDULE_COLUMN_IDS[0], name: 'Silla 1', order: 0 },
+    { id: DEFAULT_SCHEDULE_COLUMN_IDS[1], name: 'Silla 2', order: 1 },
+    { id: DEFAULT_SCHEDULE_COLUMN_IDS[2], name: 'Consultorio 3', order: 2 },
   ]
 
   for (const col of defaults) {
-    await db.scheduleColumns.add({ ...col, id: generateId(), createdAt: now, updatedAt: now })
+    await db.scheduleColumns.add({
+      ...col,
+      syncId: col.id,
+      clinicId,
+      createdAt: now,
+      updatedAt: now,
+      pendingSync: Boolean(clinicId),
+    })
   }
 }

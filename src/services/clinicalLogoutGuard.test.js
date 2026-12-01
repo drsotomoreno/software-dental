@@ -10,7 +10,9 @@ describe('clinical logout guard', () => {
   it('hace sync best-effort con timeout y no bloquea el cierre', () => {
     const src = readFileSync(join(dir, 'clinicalLogoutGuard.ts'), 'utf8')
     assert.match(src, /guardClinicalLogout/)
-    assert.match(src, /LOGOUT_SYNC_TIMEOUT_MS = 2000/)
+    assert.match(src, /LOGOUT_AGENDA_SYNC_TIMEOUT_MS = 10_000/)
+    assert.match(src, /pushAgendaNow/)
+    assert.match(src, /keepalive:\s*true/)
     assert.match(src, /flushEmrV2Outbox/)
     assert.match(src, /forzarSincronizacionLocal/)
     assert.match(src, /ok: true/)

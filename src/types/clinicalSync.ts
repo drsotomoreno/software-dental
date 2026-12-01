@@ -13,6 +13,8 @@ export interface ClinicalSyncPullResponse {
   tenant_id?: string
   patients?: ClinicalSyncRecord[]
   appointments?: ClinicalSyncRecord[]
+  scheduleColumns?: ClinicalSyncRecord[]
+  scheduleBlocks?: ClinicalSyncRecord[]
   clinicalRecords?: ClinicalSyncRecord[]
   odontograms?: ClinicalSyncRecord[]
   diagnosticAids?: ClinicalSyncRecord[]
@@ -30,12 +32,18 @@ export interface ClinicalSyncPushResponse {
   accepted?: {
     patients: number
     appointments: number
+    scheduleColumns?: number
+    scheduleBlocks?: number
     clinicalRecords?: number
     odontograms?: number
     diagnosticAids?: number
     attachments?: number
     drafts?: number
     sync_queue?: number
+    patientSyncIds?: string[]
+    appointmentSyncIds?: string[]
+    scheduleColumnSyncIds?: string[]
+    scheduleBlockSyncIds?: string[]
   }
   serverTime?: string
   error?: string

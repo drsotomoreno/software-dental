@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * Construye clinical-sync-meta.json (patients, appointments y metadatos de exámenes).
+ * Construye clinical-sync-meta.json (patients, appointments, sillas/bloqueos y metadatos de exámenes).
  * Uso en EC2 con heap alto (una vez), sin tocar clinical-sync.json ni .bak-*:
  *   node --max-old-space-size=1536 scripts/build-clinical-sync-meta.cjs
  *
@@ -105,6 +105,8 @@ function main() {
   const clinicsOut = {}
   let patientCount = 0
   let appointmentCount = 0
+  let scheduleColumnCount = 0
+  let scheduleBlockCount = 0
   let diagnosticAidCount = 0
 
   for (const [clinicId, clinic] of Object.entries(clinicsIn)) {
@@ -115,10 +117,26 @@ function main() {
       clinic.appointments && typeof clinic.appointments === 'object'
         ? clinic.appointments
         : {}
+    const scheduleColumns =
+      clinic.scheduleColumns && typeof clinic.scheduleColumns === 'object'
+        ? clinic.scheduleColumns
+        : {}
+    const scheduleBlocks =
+      clinic.scheduleBlocks && typeof clinic.scheduleBlocks === 'object'
+        ? clinic.scheduleBlocks
+        : {}
     const diagnosticAids = metaDiagnosticAids(clinic)
-    clinicsOut[clinicId] = { patients, appointments, diagnosticAids }
+    clinicsOut[clinicId] = {
+      patients,
+      appointments,
+      scheduleColumns,
+      scheduleBlocks,
+      diagnosticAids,
+    }
     patientCount += Object.keys(patients).length
     appointmentCount += Object.keys(appointments).length
+    scheduleColumnCount += Object.keys(scheduleColumns).length
+    scheduleBlockCount += Object.keys(scheduleBlocks).length
     diagnosticAidCount += Object.keys(diagnosticAids).length
   }
 
@@ -143,6 +161,8 @@ function main() {
         clinicKeys: Object.keys(clinicsOut).length,
         patientCount,
         appointmentCount,
+        scheduleColumnCount,
+        scheduleBlockCount,
         diagnosticAidCount,
       },
       null,

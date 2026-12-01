@@ -125,6 +125,8 @@ export function clearSyncMarkersPreserveAuth(): void {
   try {
     const preserve = new Set<string>(AUTH_PRESERVE_KEYS)
     preserve.add(MHD_BUILD_VERSION_KEY)
+    // Nunca borrar el respaldo de agenda pendiente de ack.
+    preserve.add('mhd_agenda_emergency')
 
     const toRemove: string[] = []
     for (let i = 0; i < localStorage.length; i += 1) {
@@ -155,9 +157,32 @@ export function clearSyncMarkersPreserveAuth(): void {
 /**
  * Purga completa de caché local (CacheStorage + SW + IndexedDB + marcas de sync).
  * Conserva el token/usuario de autenticación.
+ * Antes del wipe: emergency si payload>48KiB/fallo, luego push best-effort; la clave
+ * mhd_agenda_emergency sobrevive clearSyncMarkersPreserveAuth.
  */
 export async function purgeStaleClientState(reason = 'manual'): Promise<void> {
   console.warn('[clientRecovery] Purga de estado local:', reason)
+  try {
+    const { pushAgendaNow, ensureAgendaEmergencySnapshot } = await import(
+      '@/services/clinicalSyncService'
+    )
+    const result = await pushAgendaNow({
+      keepalive: true,
+      timeoutMs: 8_000,
+      writeEmergencyOnFailure: true,
+    })
+    if (!result.ok) {
+      await ensureAgendaEmergencySnapshot()
+    }
+  } catch (error) {
+    console.warn('[clientRecovery] pushAgendaNow previo al purge falló:', error)
+    try {
+      const { ensureAgendaEmergencySnapshot } = await import('@/services/clinicalSyncService')
+      await ensureAgendaEmergencySnapshot()
+    } catch {
+      /* ignore */
+    }
+  }
   await clearBrowserCacheStorage()
   await unregisterServiceWorkers()
   await clearLocalIndexedDatabases()
@@ -181,7 +206,8 @@ export async function purgeClientStateOnLogout(): Promise<void> {
   await clearLocalIndexedDatabases()
 
   try {
-    const keep = new Set<string>([MHD_BUILD_VERSION_KEY])
+    const { MHD_AGENDA_EMERGENCY_KEY } = await import('@/utils/agendaEmergency')
+    const keep = new Set<string>([MHD_BUILD_VERSION_KEY, MHD_AGENDA_EMERGENCY_KEY])
     const toRemove: string[] = []
     for (let i = 0; i < localStorage.length; i += 1) {
       const key = localStorage.key(i)

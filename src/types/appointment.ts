@@ -46,6 +46,16 @@ export interface ScheduleColumn {
   order: number
   createdAt: string
   updatedAt: string
+  /** Identidad de sync (= id estable de silla). */
+  syncId?: string
+  clinicId?: string
+  pendingSync?: boolean
+  lastSyncedAt?: string
+  deletedAt?: string
+}
+
+export function isActiveScheduleColumn(column: Pick<ScheduleColumn, 'deletedAt'>): boolean {
+  return !column.deletedAt
 }
 
 export interface CreateAppointmentInput {

@@ -128,6 +128,8 @@ function capTrialSnapshot(tier, snapshot) {
     ...snapshot,
     patients,
     appointments: filter(snapshot.appointments),
+    scheduleColumns: snapshot.scheduleColumns,
+    scheduleBlocks: snapshot.scheduleBlocks,
     clinicalRecords: filter(snapshot.clinicalRecords),
     odontograms: filter(snapshot.odontograms),
     diagnosticAids: filter(snapshot.diagnosticAids),
@@ -145,6 +147,8 @@ function snapshotResponse(auth, snapshot) {
     patientCount: Array.isArray(snapshot.patients) ? snapshot.patients.length : 0,
     patients: snapshot.patients,
     appointments: snapshot.appointments,
+    scheduleColumns: snapshot.scheduleColumns,
+    scheduleBlocks: snapshot.scheduleBlocks,
     clinicalRecords: snapshot.clinicalRecords,
     odontograms: snapshot.odontograms,
     diagnosticAids: snapshot.diagnosticAids,
@@ -152,7 +156,7 @@ function snapshotResponse(auth, snapshot) {
     drafts: snapshot.drafts,
     sync_queue: snapshot.sync_queue,
     serverTime: snapshot.serverTime,
-    // full=0 → slim (pacientes, citas y metadatos de exámenes, sin binarios);
+    // full=0 → slim (pacientes, citas, sillas/bloqueos y metadatos de exámenes);
     // full=1 → historias/odontogramas sin drafts pesados.
     slim: snapshot.slim === true,
   }
@@ -367,6 +371,8 @@ router.post('/clinical', async (req, res) => {
       body.patients,
       body.appointments,
       aliases,
+      body.scheduleColumns,
+      body.scheduleBlocks,
     )
     return sendJson(res, 200, {
       success: true,

@@ -118,6 +118,12 @@ export async function eliminarCita(idOrIndex: string | number): Promise<boolean>
 
   await syncCitasToLocalStorage()
   renderCitas()
+  try {
+    const { pushAgendaNow } = await import('@/services/clinicalSyncService')
+    await pushAgendaNow({ writeEmergencyOnFailure: true })
+  } catch {
+    /* best-effort */
+  }
   return true
 }
 
@@ -155,6 +161,12 @@ export async function guardarCitaReasignada(
 
   await syncCitasToLocalStorage()
   renderCitas()
+  try {
+    const { pushAgendaNow } = await import('@/services/clinicalSyncService')
+    await pushAgendaNow({ writeEmergencyOnFailure: true })
+  } catch {
+    /* best-effort */
+  }
 }
 
 export function setupAgendaAppGlobals(): void {

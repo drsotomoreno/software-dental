@@ -1,5 +1,6 @@
 import { useLiveQuery } from 'dexie-react-hooks'
 import { db } from '@/db/database'
+import { getCurrentClinicId } from '@/services/clinicalSyncState'
 import type { Appointment, CreateAppointmentInput } from '@/types/appointment'
 import { isActiveAppointment } from '@/types/appointment'
 import { syncCitasToLocalStorage, tombstoneAppointment } from '@/utils/agendaStorage'
@@ -19,36 +20,59 @@ function filterBySingleDate(appointments: Appointment[], date: string) {
   )
 }
 
+async function pushAgendaBestEffort(): Promise<void> {
+  try {
+    const { pushAgendaNow } = await import('@/services/clinicalSyncService')
+    await pushAgendaNow({ writeEmergencyOnFailure: true })
+  } catch (error) {
+    console.warn('[agenda] pushAgendaNow falló:', error)
+  }
+}
+
 async function mutateAppointment(id: number | string, patch: Partial<Appointment>) {
+  const clinicId = getCurrentClinicId()
+  if (!clinicId) throw new Error('Inicie sesión para modificar la agenda.')
   await db.appointments.update(id, {
     ...patch,
+    clinicId,
     updatedAt: new Date().toISOString(),
   })
   await syncCitasToLocalStorage()
+  await pushAgendaBestEffort()
 }
 
 function createAppointmentOps() {
   const createAppointment = async (input: CreateAppointmentInput) => {
+    const clinicId = getCurrentClinicId()
+    if (!clinicId) {
+      throw new Error('Inicie sesión para crear citas. No se puede guardar la agenda sin clínica.')
+    }
     const now = new Date().toISOString()
     await db.appointments.add({
       ...input,
       status: 'programada',
+      clinicId,
       createdAt: now,
       updatedAt: now,
     })
     await syncCitasToLocalStorage()
+    await pushAgendaBestEffort()
   }
 
   const updateAppointment = async (id: number | string, input: CreateAppointmentInput) => {
     const existing = await db.appointments.get(id)
     if (!existing) throw new Error('Cita no encontrada')
+    const clinicId = getCurrentClinicId()
+    if (!clinicId) throw new Error('Inicie sesión para modificar la agenda.')
 
     await db.appointments.update(id, {
       ...input,
       status: existing.status,
+      clinicId,
       updatedAt: new Date().toISOString(),
     })
     await syncCitasToLocalStorage()
+    await pushAgendaBestEffort()
   }
 
   const updateAppointmentStatus = async (id: number | string, status: Appointment['status']) => {
@@ -62,11 +86,15 @@ function createAppointmentOps() {
   const updateAppointmentPatientPhone = async (
     appointment: Appointment,
     phone: string,
-  ) => syncAppointmentPatientPhone(appointment, phone)
+  ) => {
+    await syncAppointmentPatientPhone(appointment, phone)
+    await pushAgendaBestEffort()
+  }
 
   const deleteAppointment = async (id: number | string) => {
     await tombstoneAppointment(id)
     await syncCitasToLocalStorage()
+    await pushAgendaBestEffort()
   }
 
   return {

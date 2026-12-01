@@ -15,6 +15,17 @@ export interface ScheduleBlock {
   reason?: string
   createdAt: string
   updatedAt: string
+  /** Identidad estable entre dispositivos (no es el id Dexie autoincrement). */
+  syncId?: string
+  clinicId?: string
+  pendingSync?: boolean
+  lastSyncedAt?: string
+  /** Tumba suave: el bloqueo no se muestra pero sí se replica el borrado. */
+  deletedAt?: string
+}
+
+export function isActiveScheduleBlock(block: Pick<ScheduleBlock, 'deletedAt'>): boolean {
+  return !block.deletedAt
 }
 
 export interface CreateScheduleBlockInput {
