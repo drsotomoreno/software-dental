@@ -123,9 +123,14 @@ export const PROCEDURE_TAILWIND_CLASSES: Record<ProcedureTailwindColor, Procedur
   },
 }
 
-export function getProcedureColorClasses(procedureType: ProcedureType): ProcedureColorClasses {
-  const color = PROCEDURE_TYPE_CONFIG[procedureType].color
-  return PROCEDURE_TAILWIND_CLASSES[color]
+export function getProcedureLabel(procedureType: string | undefined | null): string {
+  const config = PROCEDURE_TYPE_CONFIG[procedureType as ProcedureType]
+  return config?.label || 'Procedimiento'
+}
+
+export function getProcedureColorClasses(procedureType: ProcedureType | string | undefined | null): ProcedureColorClasses {
+  const color = PROCEDURE_TYPE_CONFIG[procedureType as ProcedureType]?.color
+  return PROCEDURE_TAILWIND_CLASSES[color] || PROCEDURE_TAILWIND_CLASSES.blue
 }
 
 /** Color distintivo para citas marcadas como inasistencia (rojo intenso). */

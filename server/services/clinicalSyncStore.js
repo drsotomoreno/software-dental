@@ -20,6 +20,7 @@ import { odontogramRecordHasMarks } from './odontogramMerge.js'
 import { conservarFechaApertura } from '../../shared/patientOpenedAt.js'
 import { clinicKeyInScope } from '../../shared/clinicalSyncScope.js'
 import { mergeSyncedRecordNonDestructive } from '../../shared/clinicalSyncMerge.js'
+import { deliverAgendaList, mergeAgendaServerRecord } from '../../shared/agendaAppointmentMerge.js'
 import { omitHeavyClinicalDraftForms } from '../../shared/clinicalSyncHeavyPayload.js'
 import { stripListingHeavyStrings } from '../../shared/clinicalInlineMedia.js'
 import {
@@ -166,6 +167,13 @@ function mergeDiagnosticAidServerRecord(prev, next) {
 
 function mergeClinicalEntityRecord(prev, next, entityKey) {
   if (entityKey === 'diagnosticAids') return mergeDiagnosticAidServerRecord(prev, next)
+  if (
+    entityKey === 'appointments' ||
+    entityKey === 'scheduleColumns' ||
+    entityKey === 'scheduleBlocks'
+  ) {
+    return mergeAgendaServerRecord(prev, next)
+  }
   const merged = mergeClinicalEntityBody(prev, next, entityKey)
   return entityKey === 'patients' ? sellarAperturaPaciente(prev, merged) : merged
 }
@@ -1375,9 +1383,9 @@ export async function pullClinicSnapshot(clinicId, aliasIds = [], options = {}) 
     return {
       ...empty,
       patients: Object.values(clinic.patients).filter(Boolean),
-      appointments: Object.values(clinic.appointments).filter(Boolean),
-      scheduleColumns: Object.values(clinic.scheduleColumns).filter(Boolean),
-      scheduleBlocks: Object.values(clinic.scheduleBlocks).filter(Boolean),
+      appointments: deliverAgendaList(Object.values(clinic.appointments).filter(Boolean)),
+      scheduleColumns: deliverAgendaList(Object.values(clinic.scheduleColumns).filter(Boolean)),
+      scheduleBlocks: deliverAgendaList(Object.values(clinic.scheduleBlocks).filter(Boolean)),
       diagnosticAids: listedDiagnosticAids(clinic),
       slim: true,
     }
@@ -1414,9 +1422,9 @@ export async function pullClinicSnapshot(clinicId, aliasIds = [], options = {}) 
   return omitHeavyClinicalDraftForms(
     stripListingHeavyStrings({
       patients,
-      appointments,
-      scheduleColumns: Object.values(clinic.scheduleColumns).filter(Boolean),
-      scheduleBlocks: Object.values(clinic.scheduleBlocks).filter(Boolean),
+      appointments: deliverAgendaList(appointments),
+      scheduleColumns: deliverAgendaList(Object.values(clinic.scheduleColumns).filter(Boolean)),
+      scheduleBlocks: deliverAgendaList(Object.values(clinic.scheduleBlocks).filter(Boolean)),
       clinicalRecords: Object.values(clinic.clinicalRecords).filter(Boolean),
       odontograms: Object.values(clinic.odontograms).filter(Boolean),
       diagnosticAids: listedDiagnosticAids(clinic),

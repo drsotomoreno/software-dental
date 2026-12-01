@@ -13,7 +13,14 @@ import {
   shouldApplyRemoteAgendaUpdate,
   agendaLwwStamp,
   localTombstoneBlocksRemote,
+  isLegacyEntityAck,
+  planMissingScheduleColumnIds,
 } from './agendaMergeRules.ts'
+import {
+  deliverAgendaRecord,
+  isExplicitAgendaDelete,
+  mergeAgendaServerRecord,
+} from '../../shared/agendaAppointmentMerge.js'
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '../..')
 
@@ -120,5 +127,71 @@ describe('pendingSync al aceptar tumba remota (contrato applyPayload)', () => {
     assert.match(sync, /pendingSync:\s*false/)
     assert.match(sync, /next\.pendingSync = false/)
     assert.match(sync, /shouldApplyRemoteAgendaUpdate/)
+  })
+})
+
+describe('agenda no se pierde en silencio', () => {
+  test('push solo-agenda (0 pacientes) no marca citas como guardadas', () => {
+    assert.equal(
+      isLegacyEntityAck({ sent: 0, acceptedCount: 0, acceptedIdCount: 0, rejected: 0 }),
+      false,
+    )
+    assert.equal(
+      isLegacyEntityAck({ sent: 3, acceptedCount: 3, acceptedIdCount: 0, rejected: 0 }),
+      true,
+    )
+    assert.equal(
+      isLegacyEntityAck({ sent: 3, acceptedCount: 3, acceptedIdCount: 3, rejected: 0 }),
+      false,
+    )
+  })
+
+  test('silla borrada no cuenta como presente: la cita obliga a recrearla', () => {
+    const missing = planMissingScheduleColumnIds(['silla-1'], ['silla-borrada'])
+    assert.deepEqual(missing, ['silla-borrada'])
+  })
+
+  test('deletedAt sin explicitDelete no tumba la cita en el servidor ni en el pull', () => {
+    const live = {
+      syncId: 'cita-1',
+      updatedAt: '2026-12-01T15:00:00.000Z',
+      deletedAt: null,
+      payload: { patientName: 'Elber', startTime: '2026-12-01T17:30:00', explicitDelete: false },
+    }
+    const bogus = {
+      syncId: 'cita-1',
+      updatedAt: '2026-12-01T18:00:00.000Z',
+      deletedAt: '2026-12-01T18:00:00.000Z',
+      payload: { patientName: 'Elber', startTime: '2026-12-01T17:30:00', deletedAt: '2026-12-01T18:00:00.000Z' },
+    }
+    assert.equal(isExplicitAgendaDelete(bogus), false)
+    const kept = mergeAgendaServerRecord(live, bogus)
+    assert.equal(kept.deletedAt, null)
+    assert.equal(kept.payload.patientName, 'Elber')
+    const delivered = deliverAgendaRecord(bogus)
+    assert.equal(delivered.deletedAt, null)
+  })
+
+  test('borrado explícito sí tumba y un pull posterior no lo revive', () => {
+    const live = {
+      syncId: 'cita-2',
+      updatedAt: '2026-12-01T15:00:00.000Z',
+      payload: { patientName: 'Ana', startTime: '2026-12-01T09:00:00' },
+    }
+    const deleted = {
+      syncId: 'cita-2',
+      updatedAt: '2026-12-01T16:00:00.000Z',
+      deletedAt: '2026-12-01T16:00:00.000Z',
+      payload: { patientName: 'Ana', explicitDelete: true, deletedAt: '2026-12-01T16:00:00.000Z' },
+    }
+    const tomb = mergeAgendaServerRecord(live, deleted)
+    assert.equal(tomb.deletedAt, '2026-12-01T16:00:00.000Z')
+    assert.equal(isExplicitAgendaDelete(tomb), true)
+    const revived = mergeAgendaServerRecord(tomb, {
+      ...live,
+      updatedAt: '2026-12-01T17:00:00.000Z',
+    })
+    assert.equal(revived.deletedAt, '2026-12-01T16:00:00.000Z')
+    assert.equal(deliverAgendaRecord(tomb).deletedAt, '2026-12-01T16:00:00.000Z')
   })
 })

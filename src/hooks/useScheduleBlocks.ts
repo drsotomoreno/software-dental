@@ -47,6 +47,7 @@ export function useScheduleBlocks(startDate: string, endDate: string) {
       updatedAt: now,
       clinicId,
       pendingSync: true,
+      explicitDelete: true,
       syncId: existing.syncId || generateId(),
     })
     await pushAgendaBestEffort()
@@ -65,6 +66,7 @@ export function useScheduleBlocks(startDate: string, endDate: string) {
           updatedAt: now,
           clinicId,
           pendingSync: true,
+          explicitDelete: true,
           syncId: existing.syncId || generateId(),
         })
       }

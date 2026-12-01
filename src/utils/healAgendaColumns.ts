@@ -4,7 +4,7 @@
  * se recrea la silla con el mismo id para que el grid vuelva a pintarla.
  */
 import { db } from '@/db/database'
-import { isActiveAppointment } from '@/types/appointment'
+import { isActiveAppointment, isActiveScheduleColumn } from '@/types/appointment'
 import { isActiveScheduleBlock } from '@/types/scheduleBlock'
 import { renderCitas, syncCitasToLocalStorage } from '@/utils/agendaStorage'
 import { planMissingScheduleColumnIds } from '@/utils/agendaMergeRules'
@@ -20,7 +20,7 @@ export type HealAgendaColumnsResult = {
 }
 
 export async function healOrphanAgendaColumnIds(): Promise<HealAgendaColumnsResult> {
-  const columns = await db.scheduleColumns.toArray()
+  const columns = (await db.scheduleColumns.toArray()).filter(isActiveScheduleColumn)
   const known = new Set(columns.map((column) => column.id))
 
   const appointments = await db.appointments.toArray()

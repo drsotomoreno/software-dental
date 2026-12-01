@@ -46,10 +46,14 @@ export function saveCitasToStorage(citas: Appointment[]): void {
 /** Sincroniza IndexedDB → localStorage (clave citas_dental_${userId}). */
 export async function syncCitasToLocalStorage(): Promise<Appointment[]> {
   const clinicId = getCurrentClinicId()
-  const rows = clinicId
-    ? await db.appointments.where('clinicId').equals(clinicId).sortBy('startTime')
-    : []
-  const all = rows.filter(isActiveAppointment)
+  const rows = await db.appointments.toArray()
+  const { rowBelongsToClinicScope } = await import('@/services/clinicLocalIsolation')
+  const all = rows.filter((row) => {
+    if (!isActiveAppointment(row)) return false
+    if (!clinicId) return false
+    if (!row.clinicId) return true
+    return rowBelongsToClinicScope(row.clinicId, clinicId)
+  })
   saveCitasToStorage(all)
   return all
 }
@@ -96,6 +100,8 @@ export async function tombstoneAppointment(id: number | string): Promise<boolean
   await db.appointments.update(existing.id, {
     deletedAt: now,
     updatedAt: now,
+    explicitDelete: true,
+    pendingSync: true,
   })
   return true
 }

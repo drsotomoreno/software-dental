@@ -321,13 +321,17 @@ export async function purgeForeignClinicRecords(clinicId = getCurrentClinicId())
 
     for (const row of await db.appointments.toArray()) {
       if (row.id == null) continue
-      if (!rowBelongsToClinicScope(row.clinicId, clinicId)) {
-        await db.appointments.delete(row.id)
+      const rawClinic = String(row.clinicId ?? '').trim()
+      // Sin clinicId o alias de esta sesión: reetiquetar. Nunca borrar.
+      if (!rawClinic || rowBelongsToClinicScope(row.clinicId, clinicId)) {
+        if (canonical && !clinicIdsMatch(row.clinicId, canonical)) {
+          await db.appointments.update(row.id, { clinicId: canonical })
+        }
         continue
       }
-      if (canonical && row.clinicId && !clinicIdsMatch(row.clinicId, canonical)) {
-        await db.appointments.update(row.id, { clinicId: canonical })
-      }
+      // Otra clínica, todavía no confirmada por el servidor: conservarla.
+      if (row.pendingSync === true || !row.lastSyncedAt) continue
+      await db.appointments.delete(row.id)
     }
 
     for (const row of await db.clinicalRecords.toArray()) {

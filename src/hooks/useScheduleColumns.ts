@@ -68,6 +68,7 @@ export function useScheduleColumns() {
       updatedAt: now,
       clinicId,
       pendingSync: true,
+      explicitDelete: true,
       syncId: id,
     })
     await pushAgendaBestEffort()

@@ -330,15 +330,7 @@ export function markSilentErrorRecoveryAttempted(): void {
 
 export async function recoverFromRuntimeErrorAndReload(): Promise<void> {
   markSilentErrorRecoveryAttempted()
-  try {
-    await purgeStaleClientState('runtime-error-recovery')
-  } catch {
-    /* ignore */
-  }
-  try {
-    localStorage.setItem(MHD_BUILD_VERSION_KEY, APP_BUILD_VERSION)
-  } catch {
-    /* ignore */
-  }
+  // Un error de render no puede vaciar IndexedDB: ahí viven las citas
+  // que todavía no alcanzaron a confirmarse en el servidor.
   window.location.reload()
 }

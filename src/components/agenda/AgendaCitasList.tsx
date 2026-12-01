@@ -1,8 +1,8 @@
 import type { MouseEvent } from 'react'
-import { format, parseISO } from 'date-fns'
+import { format, isValid, parseISO } from 'date-fns'
 import { es } from 'date-fns/locale'
 import type { Appointment } from '@/types/appointment'
-import { PROCEDURE_TYPE_CONFIG, getAppointmentDisplayClasses } from '@/constants/procedures'
+import { getAppointmentDisplayClasses, getProcedureLabel } from '@/constants/procedures'
 import { ClinicalPrecautionAlertBanner } from '@/components/clinical/ClinicalPrecautionAlertBanner'
 import { usePatientPrecautionAlert } from '@/hooks/usePatientPrecautionAlert'
 import { WhatsAppReminderButton } from './WhatsAppReminderButton'
@@ -24,9 +24,12 @@ function AgendaCitaListItem({
   onContextMenu,
   onAppointmentClick,
 }: AgendaCitaListItemProps) {
-  const procedure = PROCEDURE_TYPE_CONFIG[apt.procedureType].label
-  const start = parseISO(apt.startTime)
-  const end = parseISO(apt.endTime)
+  const procedure = getProcedureLabel(apt.procedureType)
+  const start = parseISO(String(apt.startTime || ''))
+  const end = parseISO(String(apt.endTime || ''))
+  const when = isValid(start)
+    ? `${format(start, "EEE d MMM yyyy · HH:mm", { locale: es })}${isValid(end) ? ` – ${format(end, 'HH:mm')}` : ''}`
+    : String(apt.startTime || 'Horario sin fecha')
   const isNoShow = apt.status === 'no_asistio'
   const noShowClasses = isNoShow ? getAppointmentDisplayClasses(apt) : null
   const precautionAlert = usePatientPrecautionAlert(apt.patientId)
@@ -61,7 +64,7 @@ function AgendaCitaListItem({
           {apt.patientName}
         </p>
         <p className={`text-sm ${isNoShow ? 'text-red-100' : 'text-slate-600'}`}>
-          {format(start, "EEE d MMM yyyy · HH:mm", { locale: es })} – {format(end, 'HH:mm')}
+          {when}
         </p>
         <p className={`text-xs ${isNoShow ? 'text-red-100' : 'text-slate-500'}`}>
           {isNoShow ? 'Inasistencia' : procedure}

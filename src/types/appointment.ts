@@ -33,6 +33,8 @@ export interface Appointment {
   lastSyncedAt?: string
   /** Tumba suave: la cita no se muestra pero sí se replica el borrado. */
   deletedAt?: string
+  /** Solo un borrado pedido por el usuario puede tumbar la cita en el servidor. */
+  explicitDelete?: boolean
 }
 
 export function isActiveAppointment(appointment: Pick<Appointment, 'deletedAt'>): boolean {
@@ -52,6 +54,8 @@ export interface ScheduleColumn {
   pendingSync?: boolean
   lastSyncedAt?: string
   deletedAt?: string
+  /** Solo un borrado pedido por el usuario puede tumbar la silla en el servidor. */
+  explicitDelete?: boolean
 }
 
 export function isActiveScheduleColumn(column: Pick<ScheduleColumn, 'deletedAt'>): boolean {

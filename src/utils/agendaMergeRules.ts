@@ -1,5 +1,21 @@
 /** Reglas puras de merge / heal de agenda (testeables sin Dexie). */
 
+/**
+ * Ack legado solo si ESA entidad se envió y el servidor contó al menos esas filas.
+ * Un push solo-agenda (0 pacientes) no puede marcar las citas como guardadas.
+ */
+export function isLegacyEntityAck(input: {
+  sent: number
+  acceptedCount: number
+  acceptedIdCount: number
+  rejected: number
+}): boolean {
+  if (input.sent <= 0) return false
+  if (input.rejected !== 0) return false
+  if (input.acceptedIdCount > 0) return false
+  return input.acceptedCount >= input.sent
+}
+
 /** Pure: ids de silla referenciados por citas/bloqueos activos que faltan en known. */
 export function planMissingScheduleColumnIds(
   knownColumnIds: Iterable<string>,

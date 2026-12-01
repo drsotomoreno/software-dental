@@ -6,17 +6,22 @@ import { isActiveAppointment } from '@/types/appointment'
 import { syncCitasToLocalStorage, tombstoneAppointment } from '@/utils/agendaStorage'
 import { syncAppointmentPatientPhone } from '@/utils/syncAppointmentPatientPhone'
 
+function appointmentDay(appointment: Appointment): string {
+  return String(appointment.startTime || '').slice(0, 10)
+}
+
 function filterByDateRange(appointments: Appointment[], startDate: string, endDate: string) {
   return appointments.filter((apt) => {
     if (!isActiveAppointment(apt)) return false
-    const day = apt.startTime.slice(0, 10)
+    const day = appointmentDay(apt)
+    if (!day) return false
     return day >= startDate && day <= endDate
   })
 }
 
 function filterBySingleDate(appointments: Appointment[], date: string) {
   return appointments.filter(
-    (apt) => isActiveAppointment(apt) && apt.startTime.startsWith(date),
+    (apt) => isActiveAppointment(apt) && appointmentDay(apt) === date,
   )
 }
 

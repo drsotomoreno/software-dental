@@ -6,6 +6,7 @@ import {
   endOfWeek,
   format,
   isSameMonth,
+  isValid,
   parseISO,
   startOfMonth,
   startOfWeek,
@@ -13,10 +14,7 @@ import {
 import { es } from 'date-fns/locale'
 import type { Appointment, ScheduleColumn } from '@/types/appointment'
 import type { ScheduleBlock } from '@/types/scheduleBlock'
-import {
-  getAppointmentDisplayClasses,
-  PROCEDURE_TYPE_CONFIG,
-} from '@/constants/procedures'
+import { getAppointmentDisplayClasses, getProcedureLabel } from '@/constants/procedures'
 import { isDayFullyBlocked, countDayBlocks } from '@/utils/scheduleBlocks'
 import {
   buildColumnIndexMap,
@@ -258,10 +256,11 @@ export function AgendaMonthView({
                     {visible.map((apt) => {
                       const isNoShow = apt.status === 'no_asistio'
                       const classes = getAppointmentDisplayClasses(apt)
-                      const label = isNoShow
-                        ? 'Inasistencia'
-                        : PROCEDURE_TYPE_CONFIG[apt.procedureType].label
-                      const time = format(parseISO(apt.startTime), 'HH:mm')
+                      const label = isNoShow ? 'Inasistencia' : getProcedureLabel(apt.procedureType)
+                      const parsedStart = parseISO(String(apt.startTime || ''))
+                      const time = isValid(parsedStart)
+                        ? format(parsedStart, 'HH:mm')
+                        : String(apt.startTime || '').slice(11, 16) || '—'
                       const columnName = columnNameMap.get(apt.columnId) ?? 'Silla'
                       const columnIndex = columnIndexMap.get(apt.columnId) ?? 0
                       const chairStyle = getChairDisplayStyle(columnIndex)

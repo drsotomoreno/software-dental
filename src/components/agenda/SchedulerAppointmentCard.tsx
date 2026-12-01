@@ -2,11 +2,11 @@ import type { MouseEvent } from 'react'
 import type { Appointment } from '@/types/appointment'
 import {
   getAppointmentDisplayClasses,
-  PROCEDURE_TYPE_CONFIG,
+  getProcedureLabel,
 } from '@/constants/procedures'
 import { usePatientPrecautionAlert } from '@/hooks/usePatientPrecautionAlert'
 import { getChairAbbreviation, getChairDisplayStyle } from '@/utils/scheduleColumnStyles'
-import { format, parseISO } from 'date-fns'
+import { format, isValid, parseISO } from 'date-fns'
 
 interface SchedulerAppointmentCardProps {
   appointment: Appointment
@@ -27,11 +27,11 @@ export function SchedulerAppointmentCard({
 }: SchedulerAppointmentCardProps) {
   const isNoShow = appointment.status === 'no_asistio'
   const classes = getAppointmentDisplayClasses(appointment)
-  const label = isNoShow
-      ? 'Inasistencia'
-      : PROCEDURE_TYPE_CONFIG[appointment.procedureType].label
-  const start = format(parseISO(appointment.startTime), 'HH:mm')
-  const end = format(parseISO(appointment.endTime), 'HH:mm')
+  const label = isNoShow ? 'Inasistencia' : getProcedureLabel(appointment.procedureType)
+  const startDate = parseISO(String(appointment.startTime || ''))
+  const endDate = parseISO(String(appointment.endTime || ''))
+  const start = isValid(startDate) ? format(startDate, 'HH:mm') : String(appointment.startTime || '').slice(11, 16) || '—'
+  const end = isValid(endDate) ? format(endDate, 'HH:mm') : String(appointment.endTime || '').slice(11, 16) || '—'
   const chairAbbrev = columnName ? getChairAbbreviation(columnName) : null
   const precautionAlert = usePatientPrecautionAlert(appointment.patientId)
   const hasPrecaution = precautionAlert?.active ?? false

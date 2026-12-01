@@ -54,7 +54,8 @@ import { useAgendaClipboard } from '@/hooks/useAgendaClipboard'
 import { useScheduleColumns } from '@/hooks/useScheduleColumns'
 import { useAppointmentsRange } from '@/hooks/useAppointments'
 import { useScheduleBlocks } from '@/hooks/useScheduleBlocks'
-import type { Appointment } from '@/types/appointment'
+import { isActiveAppointment, isActiveScheduleColumn, type Appointment, type ScheduleColumn } from '@/types/appointment'
+import { planMissingScheduleColumnIds } from '@/utils/agendaMergeRules'
 import type { ScheduleBlock } from '@/types/scheduleBlock'
 import { findBlockAtSlot, isSlotBlocked } from '@/utils/scheduleBlocks'
 import { generateTimeSlots } from '@/constants/procedures'
@@ -162,8 +163,6 @@ export function AgendaScheduler() {
     )
   }, [parsedDate])
 
-  const defaultColumnId = columns[0]?.id ?? ''
-
   const {
     appointments,
     isLoading: appointmentsLoading,
@@ -182,13 +181,40 @@ export function AgendaScheduler() {
     applyBlockRewrite,
   } = useScheduleBlocks(dateRange.start, dateRange.end)
 
+  const gridColumns = useMemo(() => {
+    const active = columns.filter(isActiveScheduleColumn)
+    const missing = planMissingScheduleColumnIds(
+      active.map((column) => column.id),
+      [
+        ...appointments.filter(isActiveAppointment).map((appointment) => appointment.columnId),
+        ...blocks.filter((block) => !block.deletedAt).map((block) => block.columnId),
+      ],
+    )
+    if (missing.length === 0) return active
+    const maxOrder = active.reduce((max, column) => Math.max(max, Number(column.order) || 0), -1)
+    const now = new Date().toISOString()
+    const recovered: ScheduleColumn[] = missing.map((id, index) => ({
+      id,
+      syncId: id,
+      name: 'Silla recuperada',
+      order: maxOrder + 1 + index,
+      createdAt: now,
+      updatedAt: now,
+    }))
+    return [...active, ...recovered]
+  }, [columns, appointments, blocks])
+
+  const defaultColumnId = gridColumns[0]?.id ?? ''
+
   const timeSlots = useMemo(() => generateTimeSlots(), [])
   const slotAxes = useMemo(() => {
     if (activeView === 'week') {
-      return weekDays.flatMap((day) => columns.map((column) => ({ date: day, columnId: column.id })))
+      return weekDays.flatMap((day) =>
+        gridColumns.map((column) => ({ date: day, columnId: column.id })),
+      )
     }
-    return columns.map((column) => ({ date: currentDate, columnId: column.id }))
-  }, [activeView, weekDays, columns, currentDate])
+    return gridColumns.map((column) => ({ date: currentDate, columnId: column.id }))
+  }, [activeView, weekDays, gridColumns, currentDate])
 
   const selectedKeysRef = useRef(selectedKeys)
   selectedKeysRef.current = selectedKeys
@@ -206,8 +232,8 @@ export function AgendaScheduler() {
   appointmentsRef.current = appointments
   const blocksRef = useRef(blocks)
   blocksRef.current = blocks
-  const columnsRef = useRef(columns)
-  columnsRef.current = columns
+  const columnsRef = useRef(gridColumns)
+  columnsRef.current = gridColumns
 
   const openRescheduleModal = useCallback((appointment: Appointment) => {
     setEditingAppointment(appointment)
@@ -492,11 +518,11 @@ export function AgendaScheduler() {
 
   const selectionSummary = useMemo(() => {
     return selectionToBlockInputs(selectedSlots).map((input) => {
-      const columnName = columns.find((column) => column.id === input.columnId)?.name ?? 'Silla'
+      const columnName = gridColumns.find((column) => column.id === input.columnId)?.name ?? 'Silla'
       const when = format(parseISO(`${input.date}T12:00:00`), "EEE d MMM", { locale: es })
       return `${when} · ${columnName} · ${input.startTime}–${input.endTime}`
     })
-  }, [selectedSlots, columns])
+  }, [selectedSlots, gridColumns])
 
   const clearSlotSelection = useCallback(() => {
     setSelectedKeys(new Set())
@@ -643,7 +669,7 @@ export function AgendaScheduler() {
   }, [activeView, currentDate])
 
   const rewriteSlots = async (slots: AgendaSlotRef[], block: boolean, reason?: string) => {
-    const columnIds = columns.map((column) => column.id)
+    const columnIds = gridColumns.map((column) => column.id)
     const rewrite = rewriteBlocksForSlotSelection(blocks, slots, columnIds)
     await applyBlockRewrite(
       block
@@ -729,7 +755,7 @@ export function AgendaScheduler() {
 
   const openBlockDayModal = () => {
     setBlockSelection({
-      columnId: columns[0]?.id ?? '',
+      columnId: gridColumns[0]?.id ?? '',
       date: currentDate,
       startTime: '09:00',
     })
@@ -908,7 +934,7 @@ export function AgendaScheduler() {
             {activeView === 'day' && (
               <AgendaDayView
                 date={currentDate}
-                columns={columns}
+                columns={gridColumns}
                 appointments={appointments}
                 blocks={blocks}
                 blockMode={blockMode}
@@ -925,14 +951,14 @@ export function AgendaScheduler() {
             )}
 
             {activeView === 'week' &&
-              (columns.length === 0 ? (
+              (gridColumns.length === 0 ? (
                 <div className="card text-center text-sm text-slate-500">
                   Configure al menos una silla en la vista diaria para crear citas desde la semana.
                 </div>
               ) : (
                 <AgendaWeekView
                   weekDays={weekDays}
-                  columns={columns}
+                  columns={gridColumns}
                   appointments={appointments}
                   blocks={blocks}
                   blockMode={blockMode}
@@ -951,7 +977,7 @@ export function AgendaScheduler() {
             {activeView === 'month' && (
               <AgendaMonthView
                 referenceDate={currentDate}
-                columns={columns}
+                columns={gridColumns}
                 appointments={appointments}
                 blocks={blocks}
                 onDayClick={handleDayFromMonth}
@@ -1018,7 +1044,7 @@ export function AgendaScheduler() {
       {selectedAppointment && (
         <AppointmentDetailPanel
           appointment={selectedAppointment}
-          columns={columns}
+          columns={gridColumns}
           onClose={() => setSelectedAppointment(null)}
           onSaveNotes={async (notes) => {
             if (selectedAppointment.id == null) return
@@ -1083,7 +1109,7 @@ export function AgendaScheduler() {
         isOpen={modalOpen}
         selection={slotSelection}
         editingAppointment={editingAppointment}
-        columns={columns}
+        columns={gridColumns}
         onClose={handleModalClose}
         onSubmit={handleAppointmentSubmit}
       />
@@ -1091,7 +1117,7 @@ export function AgendaScheduler() {
       <BlockSlotModal
         isOpen={blockModalOpen}
         selection={blockSelection}
-        columns={columns}
+        columns={gridColumns}
         defaultDate={currentDate}
         defaultType={blockModalType}
         onClose={() => setBlockModalOpen(false)}

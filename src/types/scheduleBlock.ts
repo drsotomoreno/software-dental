@@ -22,6 +22,8 @@ export interface ScheduleBlock {
   lastSyncedAt?: string
   /** Tumba suave: el bloqueo no se muestra pero sí se replica el borrado. */
   deletedAt?: string
+  /** Solo un borrado pedido por el usuario puede tumbar el bloqueo en el servidor. */
+  explicitDelete?: boolean
 }
 
 export function isActiveScheduleBlock(block: Pick<ScheduleBlock, 'deletedAt'>): boolean {

@@ -13,6 +13,11 @@ import type { ScheduleBlock } from '@/types/scheduleBlock'
 import { generateId } from '@/utils'
 import { conservarFechaApertura } from '../../shared/patientOpenedAt.js'
 import { preserveOmittedLocalFields } from '../../shared/clinicalSyncMerge.js'
+import {
+  deliverAgendaRecord,
+  isExplicitAgendaDelete,
+} from '../../shared/agendaAppointmentMerge.js'
+import { isLegacyEntityAck } from '@/utils/agendaMergeRules'
 import { renderCitas, syncCitasToLocalStorage } from '@/utils/agendaStorage'
 import {
   applyClinicSnapshot,
@@ -353,9 +358,25 @@ function mergeLegacyNumericIds(
   return [...ids]
 }
 
+function sealAgendaDelete<T extends { deletedAt?: string | null; explicitDelete?: boolean }>(
+  raw: ClinicalSyncRecord,
+  next: T,
+): T {
+  if (isExplicitAgendaDelete(raw)) {
+    const deletedAt = String(raw.deletedAt || raw.payload?.deletedAt || '')
+    next.deletedAt = deletedAt || null
+    next.explicitDelete = true
+    return next
+  }
+  next.deletedAt = null
+  next.explicitDelete = false
+  return next
+}
+
 async function mergeAppointments(records: ClinicalSyncRecord[]): Promise<boolean> {
   let changed = false
-  for (const remote of records) {
+  for (const rawRemote of records) {
+    const remote = deliverAgendaRecord(rawRemote) as ClinicalSyncRecord
     const local = await findLocalAppointment(remote)
     if (mergeShouldSkipLocal(local, remote)) {
       if (local && local.syncId !== remote.syncId && local.id != null) {
@@ -381,13 +402,14 @@ async function mergeAppointments(records: ClinicalSyncRecord[]): Promise<boolean
         local as unknown as Record<string, unknown>,
         next as unknown as Record<string, unknown>,
       ) as Appointment
-      if (remote.deletedAt) next.deletedAt = remote.deletedAt
       if (!next.columnId && local.columnId) next.columnId = local.columnId
       next.pendingSync = false
+      sealAgendaDelete(rawRemote, next)
       await db.appointments.update(local.id, next)
       changed = true
       continue
     }
+    sealAgendaDelete(rawRemote, next)
     if (next.deletedAt) {
       await db.appointments.add(next)
       changed = true
@@ -411,7 +433,8 @@ async function findLocalScheduleBlock(remote: ClinicalSyncRecord): Promise<Sched
 
 async function mergeScheduleColumns(records: ClinicalSyncRecord[]): Promise<boolean> {
   let changed = false
-  for (const remote of records) {
+  for (const rawRemote of records) {
+    const remote = deliverAgendaRecord(rawRemote) as ClinicalSyncRecord
     const local = await findLocalScheduleColumn(remote)
     if (mergeShouldSkipLocal(local, remote)) continue
     if (localTombstoneBlocksRemote(local, remote)) continue
@@ -428,12 +451,13 @@ async function mergeScheduleColumns(records: ClinicalSyncRecord[]): Promise<bool
         local as unknown as Record<string, unknown>,
         next as unknown as Record<string, unknown>,
       ) as ScheduleColumn
-      if (remote.deletedAt) next.deletedAt = remote.deletedAt
       next.pendingSync = false
+      sealAgendaDelete(rawRemote, next)
       await db.scheduleColumns.put(next)
       changed = true
       continue
     }
+    sealAgendaDelete(rawRemote, next)
     await db.scheduleColumns.put(next)
     changed = true
   }
@@ -442,7 +466,8 @@ async function mergeScheduleColumns(records: ClinicalSyncRecord[]): Promise<bool
 
 async function mergeScheduleBlocks(records: ClinicalSyncRecord[]): Promise<boolean> {
   let changed = false
-  for (const remote of records) {
+  for (const rawRemote of records) {
+    const remote = deliverAgendaRecord(rawRemote) as ClinicalSyncRecord
     const local = await findLocalScheduleBlock(remote)
     if (mergeShouldSkipLocal(local, remote)) continue
     if (localTombstoneBlocksRemote(local, remote)) continue
@@ -459,12 +484,13 @@ async function mergeScheduleBlocks(records: ClinicalSyncRecord[]): Promise<boole
         local as unknown as Record<string, unknown>,
         next as unknown as Record<string, unknown>,
       ) as ScheduleBlock
-      if (remote.deletedAt) next.deletedAt = remote.deletedAt
       next.pendingSync = false
+      sealAgendaDelete(rawRemote, next)
       await db.scheduleBlocks.update(local.id, next)
       changed = true
       continue
     }
+    sealAgendaDelete(rawRemote, next)
     if (next.deletedAt) {
       await db.scheduleBlocks.add(next)
       changed = true
@@ -657,13 +683,30 @@ async function pushAllLocal(
   )
   const acceptedPatients = Number(payload?.accepted?.patients) || 0
   const rejected = Number(payload?.accepted?.rejected) || 0
-  const legacySafe =
-    acceptedPatientSyncIds.size === 0 &&
-    acceptedAppointmentSyncIds.size === 0 &&
-    acceptedColumnSyncIds.size === 0 &&
-    acceptedBlockSyncIds.size === 0 &&
-    rejected === 0 &&
-    acceptedPatients >= patientRecords.length
+  const legacyPatients = isLegacyEntityAck({
+    sent: patientRecords.length,
+    acceptedCount: acceptedPatients,
+    acceptedIdCount: acceptedPatientSyncIds.size,
+    rejected,
+  })
+  const legacyAppointments = isLegacyEntityAck({
+    sent: appointmentRecords.length,
+    acceptedCount: Number(payload?.accepted?.appointments) || 0,
+    acceptedIdCount: acceptedAppointmentSyncIds.size,
+    rejected,
+  })
+  const legacyColumns = isLegacyEntityAck({
+    sent: columnRecords.length,
+    acceptedCount: Number(payload?.accepted?.scheduleColumns) || 0,
+    acceptedIdCount: acceptedColumnSyncIds.size,
+    rejected,
+  })
+  const legacyBlocks = isLegacyEntityAck({
+    sent: blockRecords.length,
+    acceptedCount: Number(payload?.accepted?.scheduleBlocks) || 0,
+    acceptedIdCount: acceptedBlockSyncIds.size,
+    rejected,
+  })
 
   const now = new Date().toISOString()
   const acceptedSyncIds: string[] = []
@@ -671,14 +714,14 @@ async function pushAllLocal(
     for (const row of patients) {
       if (row.id == null) continue
       const syncId = String(row.syncId || '')
-      if (!legacySafe && (!syncId || !acceptedPatientSyncIds.has(syncId))) continue
+      if (!legacyPatients && (!syncId || !acceptedPatientSyncIds.has(syncId))) continue
       acceptedSyncIds.push(syncId)
       await db.patients.update(row.id, { pendingSync: false, lastSyncedAt: now, clinicId })
     }
     for (const row of appointments) {
       if (row.id == null) continue
       const syncId = String(row.syncId || '')
-      if (!legacySafe && (!syncId || !acceptedAppointmentSyncIds.has(syncId))) continue
+      if (!legacyAppointments && (!syncId || !acceptedAppointmentSyncIds.has(syncId))) continue
       acceptedSyncIds.push(syncId)
       await db.appointments.update(row.id, {
         pendingSync: false,
@@ -688,7 +731,7 @@ async function pushAllLocal(
     }
     for (const row of columns) {
       const syncId = String(row.syncId || row.id || '')
-      if (!legacySafe && (!syncId || !acceptedColumnSyncIds.has(syncId))) continue
+      if (!legacyColumns && (!syncId || !acceptedColumnSyncIds.has(syncId))) continue
       acceptedSyncIds.push(syncId)
       await db.scheduleColumns.update(row.id, {
         pendingSync: false,
@@ -700,7 +743,7 @@ async function pushAllLocal(
     for (const row of blocks) {
       if (row.id == null) continue
       const syncId = String(row.syncId || '')
-      if (!legacySafe && (!syncId || !acceptedBlockSyncIds.has(syncId))) continue
+      if (!legacyBlocks && (!syncId || !acceptedBlockSyncIds.has(syncId))) continue
       acceptedSyncIds.push(syncId)
       await db.scheduleBlocks.update(row.id, {
         pendingSync: false,

@@ -104,11 +104,8 @@ export async function cortarCitas(
   if (stored.length === 0) return false
 
   rememberAppointments('cut', stored, anchor)
-  for (const appointment of stored) {
-    await tombstoneAppointment(appointment.id!)
-  }
-  await syncCitasToLocalStorage()
-  renderCitas()
+  // La cita sigue en la agenda hasta que el pegado confirme. Cancelar o recargar
+  // no puede tumbarla en el servidor.
   return true
 }
 
@@ -184,8 +181,13 @@ export async function pegarCitasEn(
   if (!sessionClipboard) return false
   const inputs = pasteInputsForTarget(sessionClipboard, target, columnIds)
   if (inputs.length === 0) return false
+  const cutSources =
+    sessionClipboard.mode === 'cut' ? sessionClipboard.appointments.filter((row) => row.id != null) : []
   await writePastedAppointments(inputs)
-  if (sessionClipboard.mode === 'cut') clearAgendaClipboard()
+  for (const appointment of cutSources) {
+    await tombstoneAppointment(appointment.id!)
+  }
+  if (sessionClipboard?.mode === 'cut') clearAgendaClipboard()
   return true
 }
 
@@ -204,8 +206,12 @@ export async function pegarCita(target: PasteTarget): Promise<boolean> {
   if (sessionClipboard.anchor?.columnId && sessionClipboard.anchor.columnId !== target.columnId) {
     columnIds.unshift(sessionClipboard.anchor.columnId)
   }
+  const cutSources = mode === 'cut' ? sessionClipboard.appointments.filter((row) => row.id != null) : []
   const inputs = pasteInputsForTarget(sessionClipboard, target, columnIds)
   await writePastedAppointments(inputs.length > 0 ? inputs : [buildPasteInput(target, appointment)])
+  for (const source of cutSources) {
+    await tombstoneAppointment(source.id!)
+  }
   if (mode === 'cut') clearAgendaClipboard()
   return true
 }
