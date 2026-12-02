@@ -531,7 +531,9 @@ export function PaymentControlForm({
 
   const closeMenuSoon = (id: string, field: 'cie' | 'cups') => {
     window.setTimeout(() => {
-      setOpenMenu((current) => (current?.id === id && current.field === field ? null : current))
+      setOpenMenu((current) =>
+        current != null && current.id === id && current.field === field ? null : current,
+      )
     }, 120)
   }
 
@@ -1151,9 +1153,13 @@ export function PaymentControlForm({
               : 'Agregue un procedimiento para acordar el pago y registrar abonos.'}
           </p>
         ) : (
-          paymentControlLines.map((line, index) => {
-            const cieOpen = openMenu?.id === line.id && openMenu.field === 'cie'
-            const cupsOpen = openMenu?.id === line.id && openMenu.field === 'cups'
+          paymentControlLines.filter(Boolean).map((line, index) => {
+            const cieOpen = Boolean(
+              openMenu && line?.id && openMenu.id === line.id && openMenu.field === 'cie',
+            )
+            const cupsOpen = Boolean(
+              openMenu && line?.id && openMenu.id === line.id && openMenu.field === 'cups',
+            )
             const billable = lineBillablePrice(line)
             const paid = paidAmountForLine(line.id, paymentControl)
             const remaining = lineRemainingBalance(line, paymentControlLines, paymentControl)

@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
+import { config } from '../config.js'
 import { MuvInfrastructureError } from './sisproMuvService.js'
 import { payloadParaAuditoria, transmitirLote, transmitirRips } from './ripsTransmissionService.js'
 
@@ -231,22 +232,35 @@ function ripsNicolas() {
 
 test('en sandbox Exportar no contacta el MUV y devuelve un CUV de prueba', async () => {
   const estados = []
-  const result = await transmitirRips(
-    { rips: ripsNicolas(), evolutionId: 'nota-nicolas', patientId: '1097106893' },
-    { user: { id: 'user-1', nit: '900123456' }, modo: 'single' },
-    {
-      registrar: async () => ({ id: 'log-sandbox' }),
-      actualizarAtencion: async (evolutionId, patch) => {
-        estados.push({ evolutionId, patch })
-        return { updated: true }
+  const prevSandbox = config.minsalud.sandbox
+  // Aísla del .env local (MINSALUD_SANDBOX=false en prod) y bloquea cualquier fetch.
+  config.minsalud.sandbox = true
+  const prevFetch = globalThis.fetch
+  globalThis.fetch = async (input) => {
+    throw new Error(`sandbox test no debe contactar red: ${String(input)}`)
+  }
+  try {
+    const result = await transmitirRips(
+      { rips: ripsNicolas(), evolutionId: 'nota-nicolas', patientId: '1097106893' },
+      { user: { id: 'user-1', nit: '900123456' }, modo: 'single' },
+      {
+        // Sin deps.service → camino sandbox local (submitRipsToMinsalud simulado).
+        registrar: async () => ({ id: 'log-sandbox' }),
+        actualizarAtencion: async (evolutionId, patch) => {
+          estados.push({ evolutionId, patch })
+          return { updated: true }
+        },
       },
-    },
-  )
-  assert.equal(result.success, true)
-  assert.equal(result.source, 'sandbox')
-  assert.match(String(result.cuv), /^CUV-[0-9A-F]{8}-[0-9A-F]{8}-[0-9A-F]{8}$/)
-  assert.equal(estados[0].patch.estado, 'enviado_ok')
-  assert.equal(estados[0].patch.cuv, result.cuv)
+    )
+    assert.equal(result.success, true)
+    assert.equal(result.source, 'sandbox')
+    assert.match(String(result.cuv), /^CUV-[0-9A-F]{8}-[0-9A-F]{8}-[0-9A-F]{8}$/)
+    assert.equal(estados[0].patch.estado, 'enviado_ok')
+    assert.equal(estados[0].patch.cuv, result.cuv)
+  } finally {
+    config.minsalud.sandbox = prevSandbox
+    globalThis.fetch = prevFetch
+  }
 })
 
 test('el lote sigue con el siguiente RIPS cuando uno falla', async () => {

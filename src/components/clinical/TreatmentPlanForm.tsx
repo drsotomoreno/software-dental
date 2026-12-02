@@ -43,6 +43,7 @@ import {
 import {
   patchBudgetOrphanLine,
   resolveUnifiedTreatmentBudgetRows,
+  isAutocompleteMenuOpen,
 } from '@/utils/unifiedTreatmentBudget'
 
 interface TreatmentPlanFormProps {
@@ -353,9 +354,14 @@ export function TreatmentPlanForm({
 
   const closeMenuSoon = (id: string, field: 'cie' | 'cups') => {
     window.setTimeout(() => {
-      setOpenMenu((current) => (current?.id === id && current.field === field ? null : current))
+      setOpenMenu((current) =>
+        current != null && current.id === id && current.field === field ? null : current,
+      )
     }, 120)
   }
+
+  const menuOpenFor = (rowId: string | undefined, field: 'cie' | 'cups') =>
+    isAutocompleteMenuOpen(openMenu, rowId, field)
 
   const syncBadge = <ClinicalPersistenceBadge cloudSyncStatus={cloudSyncStatus} />
 
@@ -495,8 +501,8 @@ export function TreatmentPlanForm({
             ) : (
               unifiedRows.map((row) => {
                 const item = row.view
-                const cieOpen = openMenu?.id === row.rowId && openMenu.field === 'cie'
-                const cupsOpen = openMenu?.id === row.rowId && openMenu.field === 'cups'
+                const cieOpen = menuOpenFor(row.rowId, 'cie')
+                const cupsOpen = menuOpenFor(row.rowId, 'cups')
                 return (
                   <tr key={`${row.kind}-${row.rowId}`} className="border-b border-slate-100 align-top">
                     <td className="px-2 py-1.5">

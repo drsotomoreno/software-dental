@@ -31,9 +31,10 @@ describe('patient route lookup guards (bug video No se encontró el paciente)', 
     const list = readSrc('src/pages/PatientListPage.tsx')
     const valuated = readSrc('src/pages/ValuatedPatientsPage.tsx')
     const completed = readSrc('src/pages/CompletedPatientsPage.tsx')
-    assert.match(list, /p\.syncId \|\| p\.id/)
-    assert.match(valuated, /patient\.syncId \|\| patient\.id/)
-    assert.match(completed, /patient\.syncId \|\| patient\.id/)
+    // Optional chaining (`p?.syncId`) es válido y preferible; no exigir el literal sin `?`.
+    assert.match(list, /p\??\.syncId\s*\|\|\s*p\??\.id/)
+    assert.match(valuated, /patient\??\.syncId\s*\|\|\s*patient\??\.id/)
+    assert.match(completed, /patient\??\.syncId\s*\|\|\s*patient\??\.id/)
   })
 
   test('detalle recupera ficha server-first antes de «No se encontró»', () => {

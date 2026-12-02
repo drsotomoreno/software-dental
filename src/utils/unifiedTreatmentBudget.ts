@@ -58,15 +58,47 @@ function planIdsCoveredByBudget(
 
 /** Líneas de presupuesto sin vínculo usable a una fila del plan. */
 export function listBudgetOrphanLines(
-  treatmentPlan: TreatmentPlanItem[],
-  budgetItems: BudgetLineItem[],
+  treatmentPlan: Array<TreatmentPlanItem | null | undefined> | null | undefined,
+  budgetItems: Array<BudgetLineItem | null | undefined> | null | undefined,
 ): BudgetLineItem[] {
-  const clinical = omitOrthodonticsPackageBudgetLines(budgetItems, treatmentPlan)
-  const planIds = new Set(treatmentPlan.map((item) => item.id))
+  const { treatmentPlan: safePlan, budgetItems: safeBudget } = sanitizePlanBudgetSourceLists(
+    treatmentPlan,
+    budgetItems,
+  )
+  const clinical = omitOrthodonticsPackageBudgetLines(safeBudget, safePlan)
+  const planIds = new Set(safePlan.map((item) => item.id).filter(Boolean))
   return clinical.filter((line) => {
     if (!line.treatmentPlanItemId) return true
     return !planIds.has(line.treatmentPlanItemId)
   })
+}
+
+/** Filtra null/undefined y garantiza rowId string (planes kiosk a veces llegan sin id). */
+export function sanitizePlanBudgetSourceLists(
+  treatmentPlan: Array<TreatmentPlanItem | null | undefined> | null | undefined,
+  budgetItems: Array<BudgetLineItem | null | undefined> | null | undefined = [],
+): { treatmentPlan: TreatmentPlanItem[]; budgetItems: BudgetLineItem[] } {
+  const plan = (Array.isArray(treatmentPlan) ? treatmentPlan : []).filter(
+    (item): item is TreatmentPlanItem => Boolean(item) && typeof item === 'object',
+  )
+  const budget = (Array.isArray(budgetItems) ? budgetItems : []).filter(
+    (item): item is BudgetLineItem => Boolean(item) && typeof item === 'object',
+  )
+  return { treatmentPlan: plan, budgetItems: budget }
+}
+
+/**
+ * True solo si el menú autocomplete está abierto para esa fila/campo.
+ * No usar `openMenu?.id === rowId && openMenu.field`: si ambos lados son
+ * undefined/null, el && evalúa `null.field` y tumba la ficha.
+ */
+export function isAutocompleteMenuOpen(
+  openMenu: { id: string; field: string } | null | undefined,
+  rowId: string | null | undefined,
+  field: 'cie' | 'cups',
+): boolean {
+  if (!openMenu || rowId == null || rowId === '') return false
+  return openMenu.id === rowId && openMenu.field === field
 }
 
 /**
@@ -74,23 +106,35 @@ export function listBudgetOrphanLines(
  * No escribe en Dexie/Postgres: solo proyección de lectura.
  */
 export function resolveUnifiedTreatmentBudgetRows(
-  treatmentPlan: TreatmentPlanItem[],
-  budgetItems: BudgetLineItem[] = [],
+  treatmentPlan: Array<TreatmentPlanItem | null | undefined> | null | undefined,
+  budgetItems: Array<BudgetLineItem | null | undefined> | null | undefined = [],
 ): UnifiedPlanBudgetRow[] {
-  const planRows: UnifiedPlanBudgetRow[] = treatmentPlan.map((item) => ({
-    kind: 'plan',
-    rowId: item.id,
-    planItem: item,
-    view: item,
-  }))
+  const { treatmentPlan: safePlan, budgetItems: safeBudget } = sanitizePlanBudgetSourceLists(
+    treatmentPlan,
+    budgetItems,
+  )
 
-  const orphans = listBudgetOrphanLines(treatmentPlan, budgetItems)
-  const orphanRows: UnifiedPlanBudgetRow[] = orphans.map((line) => ({
-    kind: 'budget_orphan',
-    rowId: line.id,
-    budgetItem: line,
-    view: budgetLineToPlanView(line),
-  }))
+  const planRows: UnifiedPlanBudgetRow[] = safePlan.map((item, index) => {
+    const rowId = String(item.id || `plan-anon-${index}`)
+    return {
+      kind: 'plan' as const,
+      rowId,
+      planItem: item,
+      view: item.id ? item : { ...item, id: rowId },
+    }
+  })
+
+  const orphans = listBudgetOrphanLines(safePlan, safeBudget)
+  const orphanRows: UnifiedPlanBudgetRow[] = orphans.map((line, index) => {
+    const rowId = String(line.id || `budget-anon-${index}`)
+    const withId = line.id ? line : { ...line, id: rowId }
+    return {
+      kind: 'budget_orphan' as const,
+      rowId,
+      budgetItem: withId,
+      view: budgetLineToPlanView(withId),
+    }
+  })
 
   // Evita duplicar visualmente si un huérfano ya aparece como plan por id coincidente.
   const planRowIds = new Set(planRows.map((row) => row.rowId))

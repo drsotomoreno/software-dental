@@ -30,9 +30,15 @@ test('evolución y exportación guardan en el historial local al radicar', async
   const evolution = await readFile(evolutionPath, 'utf8')
   const page = await readFile(exportPagePath, 'utf8')
   const form = await readFile(exportFormPath, 'utf8')
-  assert.match(evolution, /guardarHistorialRadicacionRips/)
-  assert.match(page, /guardarHistorialRadicacionRips/)
-  assert.match(form, /guardarHistorialRadicacionRips/)
+  const unified = await readFile(
+    join(here, '../services/ripsRadicacionUnificada.ts'),
+    'utf8',
+  )
+  // UI radica por la capa unificada; el historial Dexie vive dentro de ella.
+  assert.match(evolution, /radicarPaqueteRipsUnificado/)
+  assert.match(page, /radicarPaqueteRipsUnificado/)
+  assert.match(form, /radicarPaqueteRipsUnificado/)
+  assert.match(unified, /guardarHistorialRadicacionRips/)
   assert.doesNotMatch(page, /db\.rips_submissions\.add/)
   assert.doesNotMatch(form, /db\.rips_submissions\.add/)
 })
