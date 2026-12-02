@@ -31,7 +31,7 @@ test('detectChangedClinicalSections marca anamnesis', () => {
   assert.ok(changed.includes('anamnesis'))
 })
 
-test('clinicalRevision decide shouldReplace aunque dropsClinicalSections', () => {
+test('revisión mayor no pisa si dropsClinicalSections y baja la riqueza', () => {
   const prev = {
     clinicalRevision: 1,
     clinicalDraft: {
@@ -48,7 +48,8 @@ test('clinicalRevision decide shouldReplace aunque dropsClinicalSections', () =>
       paymentControl: [{ id: 'p1', amount: 10000, paymentDate: '2026-11-01' }],
     },
   }
-  assert.equal(shouldReplaceClinicalDocument(prev, next), true)
+  // Fase 3: nextRev > prevRev ya no autoriza empobrecer la ficha.
+  assert.equal(shouldReplaceClinicalDocument(prev, next), false)
   assert.equal(nextClinicalRevision(prev), 2)
   assert.equal(clinicalRevisionOf(next), 2)
 })

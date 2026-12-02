@@ -66,6 +66,18 @@ export default function ClinicalApp() {
       })
   }, [])
 
+  useEffect(() => {
+    let stop = () => undefined
+    void import('@/services/clinicalOutboxDrain')
+      .then(({ startClinicalOutboxDrain }) => {
+        stop = startClinicalOutboxDrain()
+      })
+      .catch((error) => {
+        console.warn('[Outbox] No se pudo iniciar el drenado:', error)
+      })
+    return () => stop()
+  }, [])
+
   return (
     <AuthProvider>
       <KioskSignatureBridge />

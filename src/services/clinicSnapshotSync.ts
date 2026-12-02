@@ -1063,7 +1063,7 @@ export async function pushClinicSnapshotLocal(clinicId: string): Promise<boolean
   })
   const syncQueuePayload = builtQueue.filter((row): row is ClinicalSyncRecord => row != null)
 
-  let clinicalAuditLogs: unknown[] = []
+  let clinicalAuditLogs: import('@/types/patientClinicalDraft').ClinicalAuditLogEntry[] = []
   try {
     const { listPendingClinicalAuditLogs } = await import('@/utils/clinicalAuditLog')
     clinicalAuditLogs = await listPendingClinicalAuditLogs(100)
@@ -1120,6 +1120,7 @@ export async function pushClinicSnapshotLocal(clinicId: string): Promise<boolean
         })
         if (retry.response.ok) {
           await acknowledgeDraftPush(retry.payload, safeDrafts)
+          await acknowledgeAuditPush(retry.payload, clinicalAuditLogs)
           await markSyncQueueSynced(pendingQueue.map((item) => item.id).filter(Boolean))
           return true
         }
@@ -1143,8 +1144,30 @@ export async function pushClinicSnapshotLocal(clinicId: string): Promise<boolean
   }
 
   await acknowledgeDraftPush(metadataResponse.payload, draftsPayload)
+  await acknowledgeAuditPush(metadataResponse.payload, clinicalAuditLogs)
   await markSyncQueueSynced(pendingQueue.map((item) => item.id).filter(Boolean))
   return true
+}
+
+async function acknowledgeAuditPush(
+  payload: Record<string, unknown> | null | undefined,
+  entries: import('@/types/patientClinicalDraft').ClinicalAuditLogEntry[],
+): Promise<void> {
+  const accepted = payload?.accepted
+  const count =
+    accepted && typeof accepted === 'object'
+      ? Number((accepted as { clinicalAuditLogs?: number }).clinicalAuditLogs || 0)
+      : 0
+  if (!count || entries.length === 0) return
+  try {
+    const { acknowledgeClinicalAuditLogsPush } = await import('@/utils/clinicalAuditLog')
+    await acknowledgeClinicalAuditLogsPush(entries, count)
+  } catch (error) {
+    console.warn(
+      '[Sync] No se pudo marcar la bitácora como enviada:',
+      error instanceof Error ? error.message : error,
+    )
+  }
 }
 
 async function acknowledgeDraftPush(

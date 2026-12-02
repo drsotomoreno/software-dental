@@ -368,3 +368,45 @@ test('un refresco a medias no borra diagnósticos ni presupuesto ya guardados', 
   const replaced = preservePopulatedClinicalSections(stored, edited)
   assert.equal(replaced.diagnoses[0].code, 'K02.1')
 })
+
+test('revisión más alta no pisa si deja secciones y baja la riqueza clínica', () => {
+  const prev = {
+    clinicalRevision: 3,
+    updatedAt: '2026-12-01T22:08:00.000Z',
+    valuationDraft: {
+      anamnesis: { chiefComplaint: 'valoración' },
+      treatmentPlan: [{ procedure: 'Carilla estética directa en resina', cupsCode: '997206' }],
+      diagnoses: [{ code: 'K02.1', description: 'Caries' }],
+    },
+  }
+  const next = {
+    clinicalRevision: 940,
+    updatedAt: '2026-12-01T22:29:00.000Z',
+    valuationDraft: {
+      anamnesis: { chiefComplaint: '' },
+      treatmentPlan: [],
+      diagnoses: [],
+      valuationConsent: { consentimientoValoracionAceptado: true },
+    },
+  }
+  assert.equal(shouldReplaceClinicalDocument(prev, next), false)
+})
+
+test('revisión más alta sí pasa si no empobrece la ficha', () => {
+  const prev = {
+    clinicalRevision: 3,
+    valuationDraft: {
+      anamnesis: { chiefComplaint: 'valoración' },
+      treatmentPlan: [{ procedure: 'Carilla', cupsCode: '997206' }],
+    },
+  }
+  const next = {
+    clinicalRevision: 4,
+    valuationDraft: {
+      anamnesis: { chiefComplaint: 'valoración actualizada' },
+      treatmentPlan: [{ procedure: 'Carilla estética directa en resina', cupsCode: '997206' }],
+      diagnoses: [{ code: 'K02.1', description: 'Caries' }],
+    },
+  }
+  assert.equal(shouldReplaceClinicalDocument(prev, next), true)
+})

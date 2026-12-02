@@ -1,5 +1,5 @@
-import { lazy, Suspense } from 'react'
-import { BrowserRouter, Routes, Route } from 'react-router-dom'
+import { lazy, Suspense, type ReactNode } from 'react'
+import { createBrowserRouter, RouterProvider } from 'react-router-dom'
 import { GlobalErrorBoundary } from '@/components/common/GlobalErrorBoundary'
 
 const ClinicalApp = lazy(() => import('./ClinicalApp'))
@@ -14,24 +14,31 @@ function RouteFallback() {
   )
 }
 
+function withSuspense(element: ReactNode) {
+  return <Suspense fallback={<RouteFallback />}>{element}</Suspense>
+}
+
 /**
- * Director de tráfico: el kiosco carga en un chunk aislado.
- * ClinicalApp (Dexie, Auth, sync) solo se descarga en rutas no-kiosco.
- * La tableta esclava (KioskApp) espera eventos Socket.IO del PC clínico.
+ * Director de tráfico con data router (React Router 7).
+ * useBlocker en la ficha clínica requiere RouterProvider.
+ * ClinicalApp (Dexie, Auth, sync) solo se descarga fuera de /kiosco.
  */
+const router = createBrowserRouter([
+  {
+    path: '/kiosco/:clinicId/:token',
+    element: withSuspense(<KioskLayout />),
+    children: [{ index: true, element: withSuspense(<KioskApp />) }],
+  },
+  {
+    path: '*',
+    element: withSuspense(<ClinicalApp />),
+  },
+])
+
 export function AppRouter() {
   return (
     <GlobalErrorBoundary>
-      <BrowserRouter>
-        <Suspense fallback={<RouteFallback />}>
-          <Routes>
-            <Route path="/kiosco/:clinicId/:token" element={<KioskLayout />}>
-              <Route index element={<KioskApp />} />
-            </Route>
-            <Route path="/*" element={<ClinicalApp />} />
-          </Routes>
-        </Suspense>
-      </BrowserRouter>
+      <RouterProvider router={router} />
     </GlobalErrorBoundary>
   )
 }

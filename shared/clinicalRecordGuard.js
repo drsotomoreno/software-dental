@@ -578,9 +578,14 @@ export function shouldReplaceClinicalDocument(prev, next) {
   if (prevBody && !nextBody) return false
   if (!prevBody && nextBody) return true
 
-  // Revisión clínica monotónica: edición legítima del profesional (incluso si
-  // borró intencionalmente un ítem) gana sobre dropsClinicalSections.
-  if (nextRev > prevRev) return true
+  // Revisión más alta no puede pisar si deja secciones y la ficha queda más pobre.
+  // Un borrado intencional de un ítem (misma riqueza o mayor) sí pasa.
+  if (nextRev > prevRev) {
+    const dropped = dropsClinicalSections(prev, next)
+    const richerPrev = clinicalDocumentRichness(prev) > clinicalDocumentRichness(next)
+    if (dropped && richerPrev) return false
+    return true
+  }
   if (prevRev > nextRev) return false
 
   if (dropsClinicalSections(prev, next)) return false

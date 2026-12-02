@@ -95,4 +95,6 @@ export interface ClinicalAuditLogEntry {
     budgetItems?: unknown
     budget?: unknown
   } | null
+  /** Presente tras ack de /api/sync/push hacia clinical_audit_logs. */
+  pushedAt?: string
 }

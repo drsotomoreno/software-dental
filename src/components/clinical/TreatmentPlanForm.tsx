@@ -13,6 +13,7 @@ import {
   clinicalSectionTitle,
 } from '@/constants/clinicalHistorySections'
 import { Toast } from '@/components/ui/Toast'
+import { ClinicalPersistenceBadge } from '@/components/clinical/ClinicalPersistenceBadge'
 import { FieldVoiceHeader } from '@/components/voice'
 import { useCatalogSearch } from '@/hooks/useCatalogSearch'
 import { useToast } from '@/hooks/useToast'
@@ -356,42 +357,7 @@ export function TreatmentPlanForm({
     }, 120)
   }
 
-  const persistence =
-    cloudSyncStatus === 'saved'
-      ? 'synced'
-      : cloudSyncStatus === 'error' || cloudSyncStatus === 'conflict'
-        ? 'error'
-        : cloudSyncStatus === 'syncing' ||
-            cloudSyncStatus === 'pending_offline' ||
-            cloudSyncStatus === 'pending_sync'
-          ? 'pending_sync'
-          : 'idle'
-  const syncBadge =
-    cloudSyncStatus === 'syncing' ? (
-      <span data-persistence={persistence} className="inline-flex items-center gap-1.5 rounded-full bg-slate-100 px-2.5 py-1 text-xs font-medium text-slate-700">
-        <span
-          className="h-3 w-3 animate-spin rounded-full border-2 border-slate-400 border-t-transparent"
-          aria-hidden
-        />
-        Pendiente de confirmar
-      </span>
-    ) : cloudSyncStatus === 'saved' ? (
-      <span data-persistence="synced" className="inline-flex items-center gap-1 rounded-full bg-emerald-50 px-2.5 py-1 text-xs font-medium text-emerald-700">
-        Sincronizado
-      </span>
-    ) : cloudSyncStatus === 'pending_offline' || cloudSyncStatus === 'pending_sync' ? (
-      <span data-persistence="pending_sync" className="inline-flex items-center gap-1 rounded-full bg-amber-50 px-2.5 py-1 text-xs font-medium text-amber-800">
-        Pendiente de confirmar
-      </span>
-    ) : cloudSyncStatus === 'conflict' ? (
-      <span data-persistence="error" className="inline-flex items-center gap-1 rounded-full bg-red-50 px-2.5 py-1 text-xs font-medium text-red-700">
-        Error al guardar
-      </span>
-    ) : cloudSyncStatus === 'error' ? (
-      <span data-persistence="error" className="inline-flex items-center gap-1 rounded-full bg-red-50 px-2.5 py-1 text-xs font-medium text-red-700">
-        Error al guardar
-      </span>
-    ) : null
+  const syncBadge = <ClinicalPersistenceBadge cloudSyncStatus={cloudSyncStatus} />
 
   return (
     <section className="card">

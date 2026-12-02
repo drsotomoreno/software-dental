@@ -113,8 +113,35 @@ export async function appendClinicalAuditLog(input: {
 
 export async function listPendingClinicalAuditLogs(limit = 200): Promise<ClinicalAuditLogEntry[]> {
   try {
-    return await db.clinicalAuditLogs.orderBy('createdAt').reverse().limit(limit).toArray()
+    const rows = await db.clinicalAuditLogs.orderBy('createdAt').reverse().limit(limit * 2).toArray()
+    return rows.filter((row) => !(row as ClinicalAuditLogEntry & { pushedAt?: string }).pushedAt).slice(0, limit)
   } catch {
     return []
   }
+}
+
+/** Tras ack de /api/sync/push: la bitácora ya está en clinical_audit_logs del servidor. */
+export async function acknowledgeClinicalAuditLogsPush(
+  entries: ClinicalAuditLogEntry[],
+  acceptedCount: number,
+): Promise<number> {
+  const n = Math.max(0, Math.min(Number(acceptedCount) || 0, entries.length))
+  if (n === 0) return 0
+  const now = new Date().toISOString()
+  let marked = 0
+  for (const entry of entries.slice(0, n)) {
+    if (!entry?.id) continue
+    try {
+      await db.clinicalAuditLogs.update(entry.id, { pushedAt: now } as Partial<ClinicalAuditLogEntry>)
+      marked += 1
+    } catch {
+      try {
+        await db.clinicalAuditLogs.delete(entry.id)
+        marked += 1
+      } catch {
+        /* la próxima sync reintentará */
+      }
+    }
+  }
+  return marked
 }

@@ -135,6 +135,8 @@ import {
   clinicalFormHasContent,
   formDropsPopulatedSections,
 } from '../../../shared/clinicalRecordGuard.js'
+import { shouldAdoptIncomingValuation } from '../../../shared/patientIdentity.js'
+import { ClinicalPersistenceBadge } from '@/components/clinical/ClinicalPersistenceBadge'
 import { AnamnesisForm } from './AnamnesisForm'
 import { StomatologicalExamForm } from './StomatologicalExamForm'
 import { SpecializedAnnexesForm } from './SpecializedAnnexesForm'
@@ -302,6 +304,7 @@ export function ClinicalHistoryForm({
   const onChangeRef = useRef(onChange)
   const disabledRef = useRef(disabled)
   const loadedPatientIdRef = useRef(patientId)
+  const lastAppliedRef = useRef<ClinicalRecordFormData | null>(null)
   const formRef = useRef(form)
   const latestInitialRef = useRef(initialData)
   formRef.current = form
@@ -319,13 +322,18 @@ export function ClinicalHistoryForm({
   useEffect(() => {
     if (!initialData || !patientId) return
     const samePatient = loadedPatientIdRef.current === patientId
+    const dirty =
+      samePatient &&
+      lastAppliedRef.current != null &&
+      formRef.current !== lastAppliedRef.current
+    const adoptIncoming = shouldAdoptIncomingValuation(formRef.current, initialData, dirty)
     const recoverBlankForm =
       samePatient &&
       !clinicalFormHasContent(formRef.current) &&
       clinicalFormHasContent(initialData)
     const adoptRicherChart =
       samePatient && formDropsPopulatedSections(initialData, formRef.current)
-    if (samePatient && !recoverBlankForm && !adoptRicherChart) return
+    if (samePatient && !recoverBlankForm && !adoptRicherChart && !adoptIncoming) return
     loadedPatientIdRef.current = patientId
 
     const emptyForm = createEmptyClinicalForm(professionalLicense)
@@ -344,6 +352,7 @@ export function ClinicalHistoryForm({
 
     try {
       const synced = healRehabPlanAndGeneralBudget(syncClinicalDataFromAnnexes(base))
+      lastAppliedRef.current = synced
       setForm(synced)
       if (!disabledRef.current) {
         const loadedIds = (initialData.budgetItems ?? []).map((item) => item.id).join('\0')
@@ -582,6 +591,10 @@ export function ClinicalHistoryForm({
 
       {showClinicalSection(activeSection, 'odontograma') && odontogram && onOdontogramChange && (
         <div id="clinical-section-odontograma" className="space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h3 className="text-base font-semibold text-slate-800">Odontograma</h3>
+            <ClinicalPersistenceBadge cloudSyncStatus={cloudSyncStatus} />
+          </div>
           <Odontogram
             data={odontogram}
             onChange={onOdontogramChange}
@@ -844,7 +857,10 @@ export function ClinicalHistoryForm({
       )}
 
       {showClinicalSection(activeSection, 'consentimiento') && (
-        <div id="clinical-section-consentimiento">
+        <div id="clinical-section-consentimiento" className="space-y-3">
+          <div className="flex flex-wrap items-center justify-end gap-2">
+            <ClinicalPersistenceBadge cloudSyncStatus={cloudSyncStatus} />
+          </div>
           <InformedConsentForm
             informedConsent={form.informedConsent}
             informedConsents={form.informedConsents ?? []}

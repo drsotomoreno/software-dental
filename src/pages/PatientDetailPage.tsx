@@ -1,6 +1,6 @@
 import { useState, useEffect, useCallback, useRef } from 'react'
 
-import { useParams, Link, useLocation, useNavigate } from 'react-router-dom'
+import { useParams, Link, useLocation, useNavigate, useBlocker } from 'react-router-dom'
 
 import { useLiveQuery } from 'dexie-react-hooks'
 
@@ -149,7 +149,11 @@ import { useAuth } from '@/contexts/AuthContext'
 import { useAudit } from '@/hooks/useAudit'
 import { normalizeClinicalRecordPayments } from '@/services/paymentInvoiceService'
 import { useClinicalVoiceRegistry } from '@/hooks/useClinicalVoiceRegistry'
-import { useClinicalAutoSave } from '@/hooks/useClinicalAutoSave'
+import {
+  clinicalPersistenceState,
+  useClinicalAutoSave,
+} from '@/hooks/useClinicalAutoSave'
+import { ClinicalPersistenceBadge } from '@/components/clinical/ClinicalPersistenceBadge'
 import { useOnlineStatus } from '@/hooks/useOnlineStatus'
 import { fetchPatientChartV2, subscribeEmrV2PatientUpdated } from '@/services/emrV2Client'
 import { localDraftBlocksRemoteOverwrite } from '../../shared/clinicalRevision.js'
@@ -225,7 +229,11 @@ export function PatientDetailPage() {
   const [message, setMessage] = useState('')
   const [hydrationHash, setHydrationHash] = useState<string | null>(null)
   const [workingOffline, setWorkingOffline] = useState(false)
-  const [versionConflictMessage, setVersionConflictMessage] = useState<string | null>(null)
+  const [versionConflict, setVersionConflict] = useState<{
+    section: string
+    serverVersion: number
+    message: string
+  } | null>(null)
   const isOnline = useOnlineStatus()
 
   const [viewMode, setViewMode] = useState<ViewMode>('edit')
@@ -601,11 +609,26 @@ export function PatientDetailPage() {
       setMessage(`No se pudo guardar la historia clínica: ${reason}`)
     },
     onVersionConflict: ({ section, serverVersion }) => {
-      setVersionConflictMessage(
-        `Conflicto de versión (sección ${section}, v${serverVersion}): otro usuario o equipo guardó primero. Recargue la ficha para obtener la versión del servidor antes de seguir editando.`,
-      )
+      setVersionConflict({
+        section,
+        serverVersion,
+        message: `Conflicto HTTP 409: la sección «${section}» ya está en la revisión ${serverVersion} en el servidor. Elija recargar la ficha o conservar su edición local pendiente.`,
+      })
     },
   })
+
+  const persistenceState = clinicalPersistenceState(clinicalCloudSyncStatus)
+  const blockLeave =
+    !isArchiveView &&
+    (persistenceState === 'pending_sync' || persistenceState === 'error')
+  const navigationBlocker = useBlocker(blockLeave)
+  const [leaveModalOpen, setLeaveModalOpen] = useState(false)
+
+  useEffect(() => {
+    if (navigationBlocker.state === 'blocked') {
+      setLeaveModalOpen(true)
+    }
+  }, [navigationBlocker.state])
 
   useEffect(() => {
     setWorkingOffline(!isOnline)
@@ -2276,22 +2299,101 @@ export function PatientDetailPage() {
         </div>
       ) : null}
 
-      {versionConflictMessage && !isArchiveView ? (
+      {versionConflict && !isArchiveView ? (
         <div
-          role="alert"
-          className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-red-300 bg-red-50 px-4 py-3 text-sm text-red-900"
+          role="alertdialog"
+          aria-modal="true"
+          className="rounded-lg border border-red-300 bg-red-50 px-4 py-3 text-sm text-red-900"
         >
-          <span>{versionConflictMessage}</span>
-          <button
-            type="button"
-            className="btn-secondary text-xs"
-            onClick={() => {
-              setVersionConflictMessage(null)
-              window.location.reload()
-            }}
-          >
-            Recargar versión del servidor
-          </button>
+          <p className="font-medium">Conflicto de versión (HTTP 409)</p>
+          <p className="mt-1">{versionConflict.message}</p>
+          <div className="mt-3 flex flex-wrap gap-2">
+            <button
+              type="button"
+              className="btn-primary text-xs"
+              onClick={() => {
+                setVersionConflict(null)
+                void (async () => {
+                  const syncId = patient?.syncId || id
+                  if (!syncId) {
+                    window.location.reload()
+                    return
+                  }
+                  try {
+                    const { pullPatientChartOnDemand } = await import(
+                      '@/services/clinicalSyncService'
+                    )
+                    await pullPatientChartOnDemand(String(syncId), {
+                      localId: patient?.id != null ? String(patient.id) : id,
+                      documentNumber: patient?.documentNumber,
+                      kioskOriginId: patient?.kioskOriginId,
+                    })
+                    seedServerVersion(versionConflict.serverVersion)
+                    window.location.reload()
+                  } catch {
+                    window.location.reload()
+                  }
+                })()
+              }}
+            >
+              Recargar del servidor
+            </button>
+            <button
+              type="button"
+              className="btn-secondary text-xs"
+              onClick={() => {
+                setVersionConflict(null)
+                setMessage(
+                  'Se conservó su edición local. Quedará en pending_sync hasta poder fusionar o confirmar en el servidor.',
+                )
+              }}
+            >
+              Conservar mi edición local
+            </button>
+          </div>
+        </div>
+      ) : null}
+
+      {leaveModalOpen && navigationBlocker.state === 'blocked' ? (
+        <div
+          role="alertdialog"
+          aria-modal="true"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/40 p-4"
+        >
+          <div className="w-full max-w-md rounded-xl bg-white p-5 shadow-xl">
+            <h2 className="text-base font-semibold text-slate-900">
+              Hay cambios sin confirmar en el servidor
+            </h2>
+            <p className="mt-2 text-sm text-slate-600">
+              La ficha está en{' '}
+              <span className="font-medium">{persistenceState}</span>. Si sale ahora, puede
+              perderse lo que aún no confirmó PostgreSQL.
+            </p>
+            <div className="mt-4 flex flex-wrap justify-end gap-2">
+              <button
+                type="button"
+                className="btn-secondary text-sm"
+                onClick={() => {
+                  setLeaveModalOpen(false)
+                  navigationBlocker.reset?.()
+                }}
+              >
+                Seguir editando
+              </button>
+              <button
+                type="button"
+                className="btn-primary text-sm"
+                onClick={() => {
+                  setLeaveModalOpen(false)
+                  void flushNowAndWait().finally(() => {
+                    navigationBlocker.proceed?.()
+                  })
+                }}
+              >
+                Guardar y salir
+              </button>
+            </div>
+          </div>
         </div>
       ) : null}
 
@@ -2360,6 +2462,9 @@ export function PatientDetailPage() {
 
         <div className="flex flex-wrap items-center gap-2">
 
+          {!isArchiveView && (
+            <ClinicalPersistenceBadge cloudSyncStatus={clinicalCloudSyncStatus} />
+          )}
           {clinicalAutoSaveLabel && !isArchiveView && (
             <span
               className={`rounded-full px-3 py-1 text-sm font-medium ${
