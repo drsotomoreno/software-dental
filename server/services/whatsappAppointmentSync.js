@@ -1,6 +1,10 @@
 /**
  * Espejo Postgres de citas para recordatorios WhatsApp.
  * Se dispara desde clinical-sync; no altera botones wa.me manuales.
+ *
+ * Regla anti-42P08: todo bind es null explícito (nunca undefined) y cada
+ * `$N` del SQL lleva cast (`::uuid` / `::text` / …). Los índices de
+ * parámetro son consecutivos desde `$1` (sin huecos).
  */
 import { clinicaUuidFromCanonical } from './clinicPatientMirror.js'
 import { withPgClient } from './durableStore.js'
@@ -12,10 +16,88 @@ import {
 } from './whatsappRemindersLogic.js'
 import { normalizeMetaRecipient } from './metaWhatsappClient.js'
 
+const UUID_RE =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+
+/** Cola local de citas que fallaron al espejar; se reintenta en el próximo push. */
+const pendingMirrorBySyncId = new Map()
+
 function payloadOf(record) {
   if (!record || typeof record !== 'object') return null
   if (record.payload && typeof record.payload === 'object') return record.payload
   return record
+}
+
+/** Normaliza undefined/'' → null para binds tipados de node-pg. */
+export function pgText(value) {
+  if (value === undefined || value === null) return null
+  const text = String(value).trim()
+  return text || null
+}
+
+/**
+ * Solo UUID hex válido → string; si no, null tipable con `$n::uuid`.
+ * Evita 22P02 y 42P08 por valores vacíos o no-UUID.
+ */
+export function pgUuid(value) {
+  const text = pgText(value)
+  if (!text) return null
+  return UUID_RE.test(text) ? text : null
+}
+
+/** Falla en tests/runtime si algún bind sigue siendo undefined (node-pg → 42P08). */
+export function assertNoUndefinedBinds(params, operation) {
+  const list = Array.isArray(params) ? params : []
+  for (let i = 0; i < list.length; i += 1) {
+    if (list[i] === undefined) {
+      throw new Error(
+        `[WhatsAppSync] bind undefined en ${operation || 'query'} ($${i + 1})`,
+      )
+    }
+  }
+  return list
+}
+
+export function formatPgSyncError(error, context = {}) {
+  const err = error && typeof error === 'object' ? error : { message: String(error) }
+  return {
+    code: err.code || null,
+    message: err.message || String(error),
+    operation: context.operation || null,
+    appointmentId: context.appointmentId || null,
+    syncId: context.syncId || null,
+    clinicId: context.clinicId || null,
+  }
+}
+
+function logMirrorFailure(error, context = {}) {
+  const info = formatPgSyncError(error, context)
+  console.warn(
+    '[WhatsAppSync] Cita no espejada',
+    JSON.stringify(info),
+  )
+  return info
+}
+
+function enqueuePendingMirror(clinicCanonical, fields, errorInfo) {
+  const syncId = pgText(fields?.syncId)
+  if (!syncId) return
+  const prev = pendingMirrorBySyncId.get(syncId)
+  pendingMirrorBySyncId.set(syncId, {
+    clinicCanonical: String(clinicCanonical || ''),
+    fields: { ...fields },
+    attempts: (prev?.attempts || 0) + 1,
+    lastError: errorInfo,
+    enqueuedAt: new Date().toISOString(),
+  })
+}
+
+export function peekPendingAppointmentMirrors() {
+  return [...pendingMirrorBySyncId.values()]
+}
+
+export function clearPendingAppointmentMirrors() {
+  pendingMirrorBySyncId.clear()
 }
 
 export function appointmentFieldsFromSync(raw, clinicCanonical) {
@@ -65,7 +147,7 @@ export async function resolveClinicUuidFromSyncCanonical(canonical) {
         WHERE clinic_canonical_id = $1::text
            OR clinic_canonical_id = $2::text
         LIMIT 1`,
-      [canonicalId, key],
+      assertNoUndefinedBinds([pgText(canonicalId), pgText(key)], 'resolveClinic.byCanonical'),
     )
     if (byCanonical.rows[0]?.id) return String(byCanonical.rows[0].id)
 
@@ -75,7 +157,10 @@ export async function resolveClinicUuidFromSyncCanonical(canonical) {
          VALUES ($1::uuid, $2::text, $3::text)
          ON CONFLICT (id) DO UPDATE SET
            clinic_canonical_id = COALESCE(clinicas.clinic_canonical_id, EXCLUDED.clinic_canonical_id)`,
-        [bare, bare.slice(0, 255), canonicalId],
+        assertNoUndefinedBinds(
+          [pgUuid(bare), pgText(bare.slice(0, 255)), pgText(canonicalId)],
+          'resolveClinic.insertBare',
+        ),
       )
       return bare
     }
@@ -85,23 +170,42 @@ export async function resolveClinicUuidFromSyncCanonical(canonical) {
        VALUES ($1::uuid, $2::text, $3::text)
        ON CONFLICT (id) DO UPDATE SET
          clinic_canonical_id = COALESCE(clinicas.clinic_canonical_id, EXCLUDED.clinic_canonical_id)`,
-      [hashed, bare.slice(0, 255) || 'Clínica', canonicalId],
+      assertNoUndefinedBinds(
+        [pgUuid(hashed), pgText(bare.slice(0, 255) || 'Clínica'), pgText(canonicalId)],
+        'resolveClinic.insertHashed',
+      ),
     )
     return hashed
   })
 }
 
 async function resolvePatientUuid(client, clinicId, patientSyncId) {
-  if (!patientSyncId) return null
+  const sync = pgText(patientSyncId)
+  const clinic = pgText(clinicId)
+  if (!sync || !clinic) return null
   const result = await client.query(
     `SELECT id FROM pacientes
       WHERE clinica_id::text = $1::text
         AND sync_id = $2::text
         AND deleted_at IS NULL
       LIMIT 1`,
-    [String(clinicId), String(patientSyncId)],
+    assertNoUndefinedBinds([clinic, sync], 'resolvePatientUuid'),
   )
-  return result.rows[0]?.id ? String(result.rows[0].id) : null
+  return pgUuid(result.rows[0]?.id)
+}
+
+function requireMirrorKeys(clinicId, fields, operation) {
+  const clinic = pgUuid(clinicId) || pgText(clinicId)
+  const syncId = pgText(fields?.syncId)
+  if (!clinic) {
+    console.warn(`[WhatsAppSync] Omitido ${operation}: clinic_id incompleto`)
+    return null
+  }
+  if (!syncId) {
+    console.warn(`[WhatsAppSync] Omitido ${operation}: syncId incompleto`)
+    return null
+  }
+  return { clinicId: clinic, syncId }
 }
 
 /**
@@ -109,15 +213,25 @@ async function resolvePatientUuid(client, clinicId, patientSyncId) {
  */
 export async function upsertFutureAppointmentMirror(clinicId, fields) {
   await ensureWhatsappClinicSchema()
+  const keys = requireMirrorKeys(clinicId, fields, 'upsertFuture')
+  if (!keys) return { ok: false, skipped: true, reason: 'incomplete_keys' }
+
   return withPgClient(async (client) => {
-    const patientId = await resolvePatientUuid(client, clinicId, fields.patientSyncId)
+    const patientId = await resolvePatientUuid(client, keys.clinicId, fields.patientSyncId)
+    const patientSyncId = pgText(fields.patientSyncId)
+    const patientPhone = pgText(fields.patientPhone)
+    const patientName = pgText(fields.patientName)
+    const startTime = pgText(fields.startTime)
+    const status = pgText(fields.status) || 'programada'
+    const { syncId } = keys
+
     const prev = await client.query(
       `SELECT id, start_time, status
          FROM appointments
         WHERE clinic_id::text = $1::text
           AND sync_id = $2::text
         LIMIT 1`,
-      [String(clinicId), fields.syncId],
+      assertNoUndefinedBinds([String(keys.clinicId), syncId], 'upsertFuture.select'),
     )
 
     const previousStart = prev.rows[0]?.start_time
@@ -125,42 +239,49 @@ export async function upsertFutureAppointmentMirror(clinicId, fields) {
       : null
     const rescheduled =
       Boolean(previousStart) &&
-      fields.startTime &&
-      previousStart !== new Date(fields.startTime).toISOString()
+      startTime &&
+      previousStart !== new Date(startTime).toISOString()
     const isNew = !prev.rows[0]
-    const clearReminders = isNew || rescheduled || isFutureAppointmentStatus(fields.status)
+    const clearReminders = isNew || rescheduled || isFutureAppointmentStatus(status)
 
-    let appointmentId = prev.rows[0]?.id || null
+    let appointmentId = pgUuid(prev.rows[0]?.id)
     if (appointmentId) {
+      // Parámetros consecutivos $1..$8 (sin huecos: PG tipa cada $N).
       const updated = await client.query(
         `UPDATE appointments SET
-           patient_id = COALESCE($3::uuid, patient_id),
-           patient_sync_id = COALESCE($4::text, patient_sync_id),
-           patient_phone = COALESCE($5::text, patient_phone),
-           patient_name = COALESCE($6::text, patient_name),
-           start_time = $7::timestamptz,
-           status = $8::text,
-           reminder_48h_sent_at = CASE WHEN $9::boolean THEN NULL ELSE reminder_48h_sent_at END,
-           reminder_24h_sent_at = CASE WHEN $9::boolean THEN NULL ELSE reminder_24h_sent_at END,
-           confirmed_by_patient = CASE WHEN $9::boolean THEN FALSE ELSE confirmed_by_patient END,
+           patient_id = COALESCE($1::uuid, patient_id),
+           patient_sync_id = COALESCE($2::text, patient_sync_id),
+           patient_phone = COALESCE($3::text, patient_phone),
+           patient_name = COALESCE($4::text, patient_name),
+           start_time = COALESCE($5::timestamptz, start_time),
+           status = $6::text,
+           reminder_48h_sent_at = CASE WHEN $7::boolean THEN NULL ELSE reminder_48h_sent_at END,
+           reminder_24h_sent_at = CASE WHEN $7::boolean THEN NULL ELSE reminder_24h_sent_at END,
+           confirmed_by_patient = CASE WHEN $7::boolean THEN FALSE ELSE confirmed_by_patient END,
            updated_at = CURRENT_TIMESTAMP
-         WHERE id = $10::uuid
+         WHERE id = $8::uuid
          RETURNING id`,
-        [
-          clinicId,
-          fields.syncId,
-          patientId,
-          fields.patientSyncId,
-          fields.patientPhone,
-          fields.patientName,
-          fields.startTime,
-          fields.status,
-          clearReminders,
-          appointmentId,
-        ],
+        assertNoUndefinedBinds(
+          [
+            patientId,
+            patientSyncId,
+            patientPhone,
+            patientName,
+            startTime,
+            status,
+            Boolean(clearReminders),
+            appointmentId,
+          ],
+          'upsertFuture.update',
+        ),
       )
-      appointmentId = updated.rows[0]?.id || appointmentId
+      appointmentId = pgUuid(updated.rows[0]?.id) || appointmentId
     } else {
+      const clinicUuid = pgUuid(keys.clinicId)
+      if (!clinicUuid) {
+        console.warn('[WhatsAppSync] Omitido upsertFuture.insert: clinic_id no es UUID')
+        return { ok: false, skipped: true, reason: 'clinic_not_uuid' }
+      }
       const inserted = await client.query(
         `INSERT INTO appointments (
            clinic_id, sync_id, patient_id, patient_sync_id, patient_phone, patient_name,
@@ -171,22 +292,25 @@ export async function upsertFutureAppointmentMirror(clinicId, fields) {
            $7::timestamptz, $8::text, NULL, NULL, FALSE, CURRENT_TIMESTAMP
          )
          RETURNING id`,
-        [
-          clinicId,
-          fields.syncId,
-          patientId,
-          fields.patientSyncId,
-          fields.patientPhone,
-          fields.patientName,
-          fields.startTime,
-          fields.status,
-        ],
+        assertNoUndefinedBinds(
+          [
+            clinicUuid,
+            syncId,
+            patientId,
+            patientSyncId,
+            patientPhone,
+            patientName,
+            startTime,
+            status,
+          ],
+          'upsertFuture.insert',
+        ),
       )
-      appointmentId = inserted.rows[0]?.id || null
+      appointmentId = pgUuid(inserted.rows[0]?.id)
     }
 
     // Si el paciente reagenda, cierra follow-ups activos / pending_manual_call.
-    if (fields.patientSyncId || fields.patientPhone || patientId) {
+    if (patientSyncId || patientPhone || patientId) {
       await client.query(
         `UPDATE no_show_followups
             SET status = 'scheduled',
@@ -201,7 +325,10 @@ export async function upsertFutureAppointmentMirror(clinicId, fields) {
                        AND sync_id = $3::text
                   ))
             )`,
-        [String(clinicId), patientId, fields.patientSyncId],
+        assertNoUndefinedBinds(
+          [String(keys.clinicId), patientId, patientSyncId],
+          'upsertFuture.closeFollowups',
+        ),
       )
     }
 
@@ -214,47 +341,63 @@ export async function upsertFutureAppointmentMirror(clinicId, fields) {
  */
 export async function markAppointmentNoShowMirror(clinicId, fields) {
   await ensureWhatsappClinicSchema()
-  const initial = noShowInitialFollowup(fields.startTime || new Date().toISOString())
+  const keys = requireMirrorKeys(clinicId, fields, 'markNoShow')
+  if (!keys) return { ok: false, skipped: true, reason: 'incomplete_keys' }
+
+  const startTime = pgText(fields.startTime) || new Date().toISOString()
+  const initial = noShowInitialFollowup(startTime)
 
   return withPgClient(async (client) => {
-    const patientId = await resolvePatientUuid(client, clinicId, fields.patientSyncId)
+    const patientId = await resolvePatientUuid(client, keys.clinicId, fields.patientSyncId)
+    const patientSyncId = pgText(fields.patientSyncId)
+    const patientPhone = pgText(fields.patientPhone)
+    const patientName = pgText(fields.patientName)
+    const status = pgText(fields.status) || 'no_asistio'
+    const { syncId } = keys
+
     const prev = await client.query(
       `SELECT id, patient_id FROM appointments
         WHERE clinic_id::text = $1::text AND sync_id = $2::text
         LIMIT 1`,
-      [String(clinicId), fields.syncId],
+      assertNoUndefinedBinds([String(keys.clinicId), syncId], 'markNoShow.select'),
     )
 
-    let appointmentId = prev.rows[0]?.id || null
-    let resolvedPatientId = prev.rows[0]?.patient_id || patientId
+    let appointmentId = pgUuid(prev.rows[0]?.id)
+    let resolvedPatientId = pgUuid(prev.rows[0]?.patient_id) || patientId
 
     if (appointmentId) {
       const updated = await client.query(
         `UPDATE appointments SET
-           patient_id = COALESCE($3::uuid, patient_id),
-           patient_sync_id = COALESCE($4::text, patient_sync_id),
-           patient_phone = COALESCE($5::text, patient_phone),
-           patient_name = COALESCE($6::text, patient_name),
-           start_time = COALESCE($7::timestamptz, start_time),
-           status = $8::text,
+           patient_id = COALESCE($1::uuid, patient_id),
+           patient_sync_id = COALESCE($2::text, patient_sync_id),
+           patient_phone = COALESCE($3::text, patient_phone),
+           patient_name = COALESCE($4::text, patient_name),
+           start_time = COALESCE($5::timestamptz, start_time),
+           status = $6::text,
            updated_at = CURRENT_TIMESTAMP
-         WHERE id = $9::uuid
+         WHERE id = $7::uuid
          RETURNING id, patient_id`,
-        [
-          clinicId,
-          fields.syncId,
-          patientId,
-          fields.patientSyncId,
-          fields.patientPhone,
-          fields.patientName,
-          fields.startTime,
-          fields.status || 'no_asistio',
-          appointmentId,
-        ],
+        assertNoUndefinedBinds(
+          [
+            patientId,
+            patientSyncId,
+            patientPhone,
+            patientName,
+            startTime,
+            status,
+            appointmentId,
+          ],
+          'markNoShow.update',
+        ),
       )
-      appointmentId = updated.rows[0]?.id || appointmentId
-      resolvedPatientId = updated.rows[0]?.patient_id || resolvedPatientId
+      appointmentId = pgUuid(updated.rows[0]?.id) || appointmentId
+      resolvedPatientId = pgUuid(updated.rows[0]?.patient_id) || resolvedPatientId
     } else {
+      const clinicUuid = pgUuid(keys.clinicId)
+      if (!clinicUuid) {
+        console.warn('[WhatsAppSync] Omitido markNoShow.insert: clinic_id no es UUID')
+        return { ok: false, skipped: true, reason: 'clinic_not_uuid' }
+      }
       const inserted = await client.query(
         `INSERT INTO appointments (
            clinic_id, sync_id, patient_id, patient_sync_id, patient_phone, patient_name,
@@ -264,19 +407,30 @@ export async function markAppointmentNoShowMirror(clinicId, fields) {
            $7::timestamptz, $8::text, CURRENT_TIMESTAMP
          )
          RETURNING id, patient_id`,
-        [
-          clinicId,
-          fields.syncId,
-          patientId,
-          fields.patientSyncId,
-          fields.patientPhone,
-          fields.patientName,
-          fields.startTime,
-          fields.status || 'no_asistio',
-        ],
+        assertNoUndefinedBinds(
+          [
+            clinicUuid,
+            syncId,
+            patientId,
+            patientSyncId,
+            patientPhone,
+            patientName,
+            startTime,
+            status,
+          ],
+          'markNoShow.insert',
+        ),
       )
-      appointmentId = inserted.rows[0]?.id
-      resolvedPatientId = inserted.rows[0]?.patient_id || patientId
+      appointmentId = pgUuid(inserted.rows[0]?.id)
+      resolvedPatientId = pgUuid(inserted.rows[0]?.patient_id) || patientId
+    }
+
+    if (!appointmentId) {
+      console.warn(
+        '[WhatsAppSync] Omitido no_show_followups: appointment_id incompleto',
+        syncId,
+      )
+      return { ok: false, skipped: true, reason: 'appointment_missing', syncId }
     }
 
     // Evita duplicar follow-ups activos para la misma cita perdida.
@@ -286,9 +440,13 @@ export async function markAppointmentNoShowMirror(clinicId, fields) {
           AND missed_appointment_id = $2::uuid
           AND status IN ('active', 'pending_manual_call', 'scheduled')
         LIMIT 1`,
-      [String(clinicId), appointmentId],
+      assertNoUndefinedBinds(
+        [String(keys.clinicId), appointmentId],
+        'markNoShow.existingFollowup',
+      ),
     )
     if (existing.rows[0]) {
+      const followupId = pgUuid(existing.rows[0].id)
       await client.query(
         `UPDATE no_show_followups
             SET status = 'active',
@@ -297,9 +455,12 @@ export async function markAppointmentNoShowMirror(clinicId, fields) {
                 updated_at = CURRENT_TIMESTAMP
           WHERE id = $2::uuid
             AND clinic_id::text = $1::text`,
-        [String(clinicId), existing.rows[0].id, initial.next_send_at],
+        assertNoUndefinedBinds(
+          [String(keys.clinicId), followupId, pgText(initial.next_send_at)],
+          'markNoShow.reuseFollowup',
+        ),
       )
-      return { ok: true, appointmentId, followupId: existing.rows[0].id, reused: true }
+      return { ok: true, appointmentId, followupId, reused: true }
     }
 
     const inserted = await client.query(
@@ -309,18 +470,42 @@ export async function markAppointmentNoShowMirror(clinicId, fields) {
          $1::uuid, $2::uuid, $3::uuid, $4::int, $5::timestamptz, $6::text
        )
        RETURNING id`,
-      [
-        clinicId,
-        resolvedPatientId,
-        appointmentId,
-        initial.step,
-        initial.next_send_at,
-        initial.status,
-      ],
+      assertNoUndefinedBinds(
+        [
+          pgUuid(keys.clinicId),
+          resolvedPatientId,
+          appointmentId,
+          Number(initial.step) || 1,
+          pgText(initial.next_send_at),
+          pgText(initial.status) || 'active',
+        ],
+        'markNoShow.insertFollowup',
+      ),
     )
 
     return { ok: true, appointmentId, followupId: inserted.rows[0]?.id, reused: false }
   })
+}
+
+async function updateAppointmentStatusMirror(clinicId, fields) {
+  const keys = requireMirrorKeys(clinicId, fields, 'statusUpdate')
+  if (!keys) return { ok: false, skipped: true, reason: 'incomplete_keys' }
+  const status = pgText(fields.status) || 'cancelada'
+  await ensureWhatsappClinicSchema()
+  await withPgClient(async (client) => {
+    await client.query(
+      `UPDATE appointments
+          SET status = $3::text,
+              updated_at = CURRENT_TIMESTAMP
+        WHERE clinic_id::text = $1::text
+          AND sync_id = $2::text`,
+      assertNoUndefinedBinds(
+        [String(keys.clinicId), keys.syncId, status],
+        'statusUpdate.cancelOrComplete',
+      ),
+    )
+  })
+  return { ok: true, syncId: keys.syncId, status }
 }
 
 /**
@@ -330,51 +515,83 @@ export async function markAppointmentNoShowMirror(clinicId, fields) {
  */
 export async function syncAppointmentsFromClinicalPush(clinicCanonical, appointmentsRaw = []) {
   const list = Array.isArray(appointmentsRaw) ? appointmentsRaw : []
-  if (!list.length) return { ok: true, processed: 0 }
+
+  // Reinyecta fallos previos de esta clínica para no descartarlos en silencio.
+  const pendingForClinic = []
+  for (const pending of pendingMirrorBySyncId.values()) {
+    if (
+      pending.clinicCanonical === String(clinicCanonical || '') &&
+      pending.fields &&
+      !list.some((raw) => {
+        const f = appointmentFieldsFromSync(raw, clinicCanonical)
+        return f && f.syncId === pending.fields.syncId
+      })
+    ) {
+      pendingForClinic.push({ syncId: pending.fields.syncId, ...pending.fields })
+    }
+  }
+  const combined = list.concat(pendingForClinic)
+  if (!combined.length) return { ok: true, processed: 0, failed: 0, pending: pendingMirrorBySyncId.size }
 
   let clinicId
   try {
     clinicId = await resolveClinicUuidFromSyncCanonical(clinicCanonical)
   } catch (error) {
-    console.warn(
-      '[WhatsAppSync] No se pudo resolver clínica:',
-      error instanceof Error ? error.message : error,
-    )
-    return { ok: false, processed: 0, error: 'clinic_resolve_failed' }
+    logMirrorFailure(error, { operation: 'resolveClinic', syncId: null })
+    return { ok: false, processed: 0, failed: combined.length, error: 'clinic_resolve_failed' }
   }
-  if (!clinicId) return { ok: false, processed: 0, error: 'clinic_missing' }
+  if (!clinicId) return { ok: false, processed: 0, failed: combined.length, error: 'clinic_missing' }
 
   let processed = 0
-  for (const raw of list) {
-    const fields = appointmentFieldsFromSync(raw, clinicCanonical)
-    if (!fields || fields.deletedAt) continue
+  let failed = 0
+  for (const raw of combined) {
+    const fields = appointmentFieldsFromSync(raw, clinicCanonical) ||
+      (raw && raw.syncId
+        ? {
+            syncId: String(raw.syncId),
+            status: String(raw.status || 'programada'),
+            startTime: raw.startTime || null,
+            patientPhone: raw.patientPhone || null,
+            patientName: raw.patientName || null,
+            patientSyncId: raw.patientSyncId || null,
+            deletedAt: raw.deletedAt || null,
+            clinicCanonical: String(clinicCanonical || ''),
+          }
+        : null)
+    if (!fields || !pgText(fields.syncId)) {
+      console.warn('[WhatsAppSync] Omitido registro sin syncId')
+      continue
+    }
     try {
       if (isNoShowStatus(fields.status)) {
         await markAppointmentNoShowMirror(clinicId, fields)
       } else if (isFutureAppointmentStatus(fields.status)) {
         await upsertFutureAppointmentMirror(clinicId, fields)
       } else {
-        // cancelada / completada: solo actualiza status en espejo si existe
-        await ensureWhatsappClinicSchema()
-        await withPgClient(async (client) => {
-          await client.query(
-            `UPDATE appointments
-                SET status = $3::text,
-                    updated_at = CURRENT_TIMESTAMP
-              WHERE clinic_id::text = $1::text
-                AND sync_id = $2::text`,
-            [String(clinicId), fields.syncId, fields.status],
-          )
-        })
+        // cancelada / completada / soft-delete → actualiza status en espejo
+        await updateAppointmentStatusMirror(clinicId, fields)
       }
+      pendingMirrorBySyncId.delete(fields.syncId)
       processed += 1
     } catch (error) {
-      console.warn(
-        '[WhatsAppSync] Cita no espejada',
-        fields.syncId,
-        error instanceof Error ? error.message : error,
-      )
+      failed += 1
+      const info = logMirrorFailure(error, {
+        operation: isNoShowStatus(fields.status)
+          ? 'markNoShow'
+          : isFutureAppointmentStatus(fields.status)
+            ? 'upsertFuture'
+            : 'statusUpdate',
+        syncId: fields.syncId,
+        clinicId: String(clinicId),
+      })
+      enqueuePendingMirror(clinicCanonical, fields, info)
     }
   }
-  return { ok: true, processed, clinicId }
+  return {
+    ok: failed === 0,
+    processed,
+    failed,
+    pending: pendingMirrorBySyncId.size,
+    clinicId,
+  }
 }
