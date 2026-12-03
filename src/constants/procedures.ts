@@ -161,8 +161,12 @@ export const PROCEDURE_TYPE_OPTIONS = Object.entries(PROCEDURE_TYPE_CONFIG).map(
   }),
 )
 
-/** Horario del scheduler */
+/**
+ * Horario del scheduler (clave interna 24 h).
+ * Etiquetas de UI: reloj de 12 h tipo clínica («7 a. m. … 2 p. m.» / «1 p. m. … 7 p. m.»).
+ */
 export const SCHEDULER_START_HOUR = 7
+/** Exclusivo: con 20 se incluyen 19:00 y 19:30 (hasta 7:30 p. m.). */
 export const SCHEDULER_END_HOUR = 20
 export const SCHEDULER_SLOT_MINUTES = 30
 
@@ -174,6 +178,20 @@ export function generateTimeSlots(): string[] {
     }
   }
   return slots
+}
+
+/**
+ * Etiqueta de fila: «7:00 a. m.», «7:30 a. m.», «1:00 p. m.», «7:00 p. m.».
+ * Internamente el slot sigue siendo HH:mm 24 h (07:00, 13:00, 19:00).
+ */
+export function formatSchedulerSlotLabel(slot: string): string {
+  const [hRaw, mRaw = '0'] = String(slot || '').split(':')
+  const hour24 = Number(hRaw)
+  const minutes = Number(mRaw)
+  if (!Number.isFinite(hour24) || !Number.isFinite(minutes)) return String(slot || '')
+  const hour12 = hour24 % 12 === 0 ? 12 : hour24 % 12
+  const suffix = hour24 < 12 ? 'a. m.' : 'p. m.'
+  return `${hour12}:${String(minutes).padStart(2, '0')} ${suffix}`
 }
 
 export function timeToMinutes(time: string): number {

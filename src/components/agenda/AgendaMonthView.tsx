@@ -12,6 +12,7 @@ import type { Appointment, ScheduleColumn } from '@/types/appointment'
 import type { ScheduleBlock } from '@/types/scheduleBlock'
 import type { SlotSelection } from './CreateAppointmentModal'
 import {
+  formatSchedulerSlotLabel,
   generateTimeSlots,
   getAppointmentPosition,
   isLunchHourSlot,
@@ -171,7 +172,7 @@ export function AgendaMonthView({
           <div
             className="grid min-w-max"
             style={{
-              gridTemplateColumns: `52px repeat(${monthDays.length * chairCount}, minmax(${DAY_COLUMN_MIN_WIDTH_PX}px, 1fr))`,
+              gridTemplateColumns: `68px repeat(${monthDays.length * chairCount}, minmax(${DAY_COLUMN_MIN_WIDTH_PX}px, 1fr))`,
             }}
           >
             <div className="sticky left-0 z-30 border-b border-r border-slate-200 bg-slate-50 p-2" />
@@ -251,12 +252,12 @@ export function AgendaMonthView({
               {timeSlots.map((slot) => (
                 <div
                   key={slot}
-                  className={`flex items-start justify-end border-b border-slate-100 pr-1 text-[9px] text-slate-400 ${
-                    isLunchHourSlot(slot) ? 'agenda-lunch-slot' : ''
-                  }`}
+                  className={`flex items-start justify-end border-b border-slate-100 pr-1 text-[9px] leading-tight ${
+                    slot.endsWith(':00') ? 'font-medium text-slate-600' : 'text-slate-400'
+                  } ${isLunchHourSlot(slot) ? 'agenda-lunch-slot' : ''}`}
                   style={{ height: SLOT_HEIGHT_PX }}
                 >
-                  {slot.endsWith(':00') ? slot : ''}
+                  {formatSchedulerSlotLabel(slot)}
                 </div>
               ))}
             </div>
