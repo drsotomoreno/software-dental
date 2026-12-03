@@ -15,6 +15,8 @@ interface PatientSearchInputProps {
   onSelectPatient: (patient: Patient) => void
   onClearPatient: () => void
   disabled?: boolean
+  /** Permite agendar con el texto escrito aunque no haya ficha (walk-in / valoración nueva). */
+  allowManualEntry?: boolean
 }
 
 export function PatientSearchInput({
@@ -26,6 +28,7 @@ export function PatientSearchInput({
   onSelectPatient,
   onClearPatient,
   disabled = false,
+  allowManualEntry = true,
 }: PatientSearchInputProps) {
   const listboxId = useId()
   const containerRef = useRef<HTMLDivElement>(null)
@@ -62,6 +65,13 @@ export function PatientSearchInput({
     setActiveIndex(-1)
   }
 
+  const confirmManualEntry = () => {
+    if (!allowManualEntry || !query.trim()) return
+    onClearPatient()
+    setIsOpen(false)
+    setActiveIndex(-1)
+  }
+
   const handleKeyDown = (event: KeyboardEvent<HTMLInputElement>) => {
     if (!isOpen && (event.key === 'ArrowDown' || event.key === 'ArrowUp')) {
       if (query.trim()) setIsOpen(true)
@@ -70,20 +80,29 @@ export function PatientSearchInput({
 
     if (event.key === 'ArrowDown') {
       event.preventDefault()
+      if (results.length === 0) return
       setActiveIndex((index) => Math.min(index + 1, results.length - 1))
       return
     }
 
     if (event.key === 'ArrowUp') {
       event.preventDefault()
+      if (results.length === 0) return
       setActiveIndex((index) => Math.max(index - 1, 0))
       return
     }
 
-    if (event.key === 'Enter' && isOpen && activeIndex >= 0 && results[activeIndex]) {
-      event.preventDefault()
-      handleSelect(results[activeIndex])
-      return
+    if (event.key === 'Enter' && isOpen) {
+      if (activeIndex >= 0 && results[activeIndex]) {
+        event.preventDefault()
+        handleSelect(results[activeIndex])
+        return
+      }
+      // Sin coincidencias: cerrar lista y dejar que el <form> envíe con el nombre escrito.
+      if (allowManualEntry && query.trim() && results.length === 0) {
+        setIsOpen(false)
+        setActiveIndex(-1)
+      }
     }
 
     if (event.key === 'Escape') {
@@ -93,18 +112,19 @@ export function PatientSearchInput({
   }
 
   const showDropdown = isOpen && query.trim().length > 0 && !disabled
+  const trimmedQuery = query.trim()
 
   return (
     <div ref={containerRef} className="relative">
       <label className="label-field" htmlFor="appointment-patient-search">
-        Paciente
+        Paciente *
       </label>
 
       <div className="relative">
         <input
           ref={inputRef}
           id="appointment-patient-search"
-          type="search"
+          type="text"
           value={query}
           disabled={disabled || isLoading}
           autoComplete="off"
@@ -115,7 +135,7 @@ export function PatientSearchInput({
           aria-activedescendant={
             showDropdown && activeIndex >= 0 ? `${listboxId}-option-${activeIndex}` : undefined
           }
-          placeholder="Escriba apellido o nombre…"
+          placeholder="Apellido o nombre (con o sin ficha)…"
           className="input-field pr-10"
           onFocus={() => {
             if (query.trim()) setIsOpen(true)
@@ -148,15 +168,15 @@ export function PatientSearchInput({
 
       {isLoading && <p className="mt-1 text-xs text-slate-500">Cargando pacientes…</p>}
 
-      {!isLoading && patients.length === 0 && (
+      {!isLoading && patients.length === 0 && allowManualEntry && (
         <p className="mt-1 text-xs text-slate-500">
-          No hay pacientes registrados. Escriba el nombre manualmente abajo.
+          No hay pacientes registrados. Escriba el nombre aquí y complete teléfono para agendar.
         </p>
       )}
 
-      {!isLoading && patients.length > 0 && !selectedPatient && query.trim() && (
+      {!isLoading && patients.length > 0 && !selectedPatient && trimmedQuery && allowManualEntry && (
         <p className="mt-1 text-xs text-slate-500">
-          Escriba desde la primera letra del apellido o nombre. Si no aparece, use el nombre manual.
+          Si no aparece en la lista, puede agendar igual con el nombre escrito.
         </p>
       )}
 
@@ -173,8 +193,19 @@ export function PatientSearchInput({
           className="absolute z-20 mt-1 max-h-56 w-full overflow-auto rounded-lg border border-slate-200 bg-white py-1 shadow-lg"
         >
           {results.length === 0 ? (
-            <li className="px-3 py-2 text-sm text-slate-500">
-              Sin coincidencias para &quot;{query.trim()}&quot;
+            <li className="px-3 py-2" role="presentation">
+              <p className="text-sm text-slate-600">
+                Sin coincidencias para &quot;{trimmedQuery}&quot;
+              </p>
+              {allowManualEntry ? (
+                <button
+                  type="button"
+                  className="mt-2 w-full rounded-md border border-dental-200 bg-dental-50 px-3 py-2 text-left text-sm font-medium text-dental-900 hover:bg-dental-100"
+                  onClick={confirmManualEntry}
+                >
+                  Usar «{trimmedQuery}» sin ficha registrada
+                </button>
+              ) : null}
             </li>
           ) : (
             results.map((patient, index) => {

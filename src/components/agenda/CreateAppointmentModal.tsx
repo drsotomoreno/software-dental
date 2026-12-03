@@ -1,4 +1,4 @@
-import { useState, useEffect, type FormEvent } from 'react'
+import { useState, useEffect, useRef, type FormEvent } from 'react'
 import { format, parseISO } from 'date-fns'
 import type { ProcedureType } from '@/constants/procedures'
 import {
@@ -34,6 +34,15 @@ interface CreateAppointmentModalProps {
   onSubmit: (data: CreateAppointmentInput) => Promise<void>
 }
 
+function appointmentIdentityKey(
+  editingAppointment: Appointment | null | undefined,
+  selection: SlotSelection | null,
+): string {
+  if (editingAppointment?.id != null) return `edit:${String(editingAppointment.id)}`
+  if (!selection) return 'new'
+  return `slot:${selection.columnId}|${selection.date}|${selection.startTime}|${selection.endTime ?? ''}`
+}
+
 export function CreateAppointmentModal({
   isOpen,
   selection,
@@ -54,9 +63,19 @@ export function CreateAppointmentModal({
   const [notes, setNotes] = useState('')
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState('')
+  /** Evita que un refresh de `columns` (heal/liveQuery) borre el nombre manual a mitad del llenado. */
+  const hydratedKeyRef = useRef<string>('')
 
   useEffect(() => {
-    if (!isOpen) return
+    if (!isOpen) {
+      hydratedKeyRef.current = ''
+      return
+    }
+
+    const key = appointmentIdentityKey(editingAppointment, selection)
+    // No depender de `columns`: un heal/liveQuery no debe borrar el nombre manual.
+    if (hydratedKeyRef.current === key) return
+    hydratedKeyRef.current = key
 
     if (editingAppointment) {
       setPatientQuery(editingAppointment.patientName)
@@ -80,15 +99,22 @@ export function CreateAppointmentModal({
     setStartTime(selection?.startTime ?? '09:00')
     const endMin = timeToMinutes(selection?.startTime ?? '09:00') + 30
     setEndTime(selection?.endTime ?? minutesToTime(endMin))
-    setColumnId(selection?.columnId ?? columns[0]?.id ?? '')
+    setColumnId(selection?.columnId || columns[0]?.id || '')
     setNotes('')
     setError('')
-  }, [isOpen, selection, editingAppointment, columns])
+    // `columns` solo se lee al abrir/cambiar slot; no va en deps a propósito.
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- ver comentario arriba
+  }, [isOpen, selection, editingAppointment])
+
+  useEffect(() => {
+    if (!isOpen) return
+    setColumnId((current) => current || selection?.columnId || columns[0]?.id || '')
+  }, [isOpen, selection?.columnId, columns])
 
   const handleSelectPatient = (patient: (typeof patients)[number]) => {
     setPatientId(getPatientRouteId(patient))
     setPatientQuery(formatPatientFullName(patient))
-    setPatientPhone(patient.phone)
+    setPatientPhone(patient.phone || '')
   }
 
   const handleClearPatient = () => {
@@ -112,17 +138,38 @@ export function CreateAppointmentModal({
     ]
 
   const resolvedPatientName = patientQuery.trim()
+  const isWalkInPatient = Boolean(resolvedPatientName) && !patientId
 
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault()
     setError('')
 
     if (!resolvedPatientName) {
-      setError('Escriba el apellido o nombre del paciente.')
+      setError('Escriba el nombre del paciente (puede ser sin ficha registrada).')
       return
     }
     if (!patientPhone.trim()) {
-      setError('El teléfono es obligatorio para recordatorios por WhatsApp.')
+      setError('El teléfono / WhatsApp es obligatorio.')
+      return
+    }
+    if (!procedureType) {
+      setError('Seleccione el tipo de procedimiento.')
+      return
+    }
+    if (!columnId) {
+      setError('Seleccione la silla o consultorio.')
+      return
+    }
+    if (!appointmentDate) {
+      setError('Indique la fecha de la cita.')
+      return
+    }
+    if (!startTime) {
+      setError('Indique la hora de inicio.')
+      return
+    }
+    if (!endTime) {
+      setError('Indique la hora de fin.')
       return
     }
     if (timeToMinutes(endTime) <= timeToMinutes(startTime)) {
@@ -135,7 +182,8 @@ export function CreateAppointmentModal({
       await onSubmit({
         patientName: resolvedPatientName,
         patientPhone: toStoredInternationalPhone(patientPhone),
-        patientId,
+        // Walk-in: sin patientId. La agenda lo permite; la ficha clínica se crea aparte.
+        ...(patientId ? { patientId } : {}),
         procedureType,
         startTime: `${appointmentDate}T${startTime}:00`,
         endTime: `${appointmentDate}T${endTime}:00`,
@@ -143,8 +191,12 @@ export function CreateAppointmentModal({
         notes: notes.trim() || undefined,
       })
       onClose()
-    } catch {
-      setError('Error al guardar la cita.')
+    } catch (submitError) {
+      setError(
+        submitError instanceof Error && submitError.message.trim()
+          ? submitError.message
+          : 'Error al guardar la cita. Revise los datos e intente de nuevo.',
+      )
     } finally {
       setSaving(false)
     }
@@ -157,9 +209,11 @@ export function CreateAppointmentModal({
           {editingAppointment ? 'Reasignar cita' : 'Nueva cita'}
         </h3>
 
-        <form onSubmit={handleSubmit} className="space-y-4">
+        <form onSubmit={handleSubmit} noValidate className="space-y-4">
           {error && (
-            <div className="rounded-lg bg-red-50 px-3 py-2 text-sm text-red-700">{error}</div>
+            <div className="rounded-lg bg-red-50 px-3 py-2 text-sm text-red-700" role="alert">
+              {error}
+            </div>
           )}
 
           <PatientSearchInput
@@ -170,7 +224,15 @@ export function CreateAppointmentModal({
             onQueryChange={handleQueryChange}
             onSelectPatient={handleSelectPatient}
             onClearPatient={handleClearPatient}
+            allowManualEntry
           />
+
+          {isWalkInPatient && (
+            <div className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-900">
+              Paciente sin ficha registrada. La cita se guardará con el nombre escrito; podrá
+              vincular la historia después.
+            </div>
+          )}
 
           <div>
             <label className="label-field" htmlFor="appointment-patient-phone">
@@ -180,7 +242,7 @@ export function CreateAppointmentModal({
               id="appointment-patient-phone"
               value={patientPhone}
               onChange={setPatientPhone}
-              required
+              required={false}
             />
             <p className="mt-1 text-xs text-slate-500">
               Se autocompleta al elegir un paciente registrado.
@@ -215,11 +277,15 @@ export function CreateAppointmentModal({
               onChange={(e) => setColumnId(e.target.value)}
               className="input-field"
             >
-              {columns.map((col) => (
-                <option key={col.id} value={col.id}>
-                  {col.name}
-                </option>
-              ))}
+              {columns.length === 0 ? (
+                <option value="">No hay sillas disponibles</option>
+              ) : (
+                columns.map((col) => (
+                  <option key={col.id} value={col.id}>
+                    {col.name}
+                  </option>
+                ))
+              )}
             </select>
           </div>
 
@@ -233,13 +299,12 @@ export function CreateAppointmentModal({
               value={appointmentDate}
               onChange={(e) => setAppointmentDate(e.target.value)}
               className="input-field"
-              required
             />
           </div>
 
           <div className="grid grid-cols-2 gap-3">
             <div>
-              <label className="label-field">Hora inicio</label>
+              <label className="label-field">Hora inicio *</label>
               <input
                 type="time"
                 value={startTime}
@@ -248,7 +313,7 @@ export function CreateAppointmentModal({
               />
             </div>
             <div>
-              <label className="label-field">Hora fin</label>
+              <label className="label-field">Hora fin *</label>
               <input
                 type="time"
                 value={endTime}
