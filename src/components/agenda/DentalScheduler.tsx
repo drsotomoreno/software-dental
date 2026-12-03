@@ -3,7 +3,6 @@ import { useEffect, useMemo, useState } from 'react'
 import type { Appointment, ScheduleColumn } from '@/types/appointment'
 import type { ScheduleBlock } from '@/types/scheduleBlock'
 import {
-  formatSchedulerSlotLabel,
   generateTimeSlots,
   getAppointmentPosition,
   isLunchHourSlot,
@@ -13,6 +12,7 @@ import {
   PROCEDURE_TYPE_OPTIONS,
   PROCEDURE_TAILWIND_CLASSES,
 } from '@/constants/procedures'
+import { SchedulerTimeGutterLabel } from './SchedulerTimeGutterLabel'
 import {
   getBlockSegmentsForColumn,
   isSlotBlocked,
@@ -138,11 +138,11 @@ export function DentalScheduler({
         <div
           className="grid min-w-max"
           style={{
-            gridTemplateColumns: `76px repeat(${columns.length}, minmax(160px, 1fr))`,
+            gridTemplateColumns: `96px repeat(${columns.length}, minmax(160px, 1fr))`,
           }}
         >
           {/* Header */}
-          <div className="sticky top-0 z-20 border-b border-r border-slate-200 bg-white p-2" />
+          <div className="sticky top-0 z-20 border-b border-r border-slate-200 bg-slate-50 p-2" />
           {columns.map((col) => (
             <div
               key={col.id}
@@ -159,17 +159,9 @@ export function DentalScheduler({
           ))}
 
           {/* Time labels + column timelines */}
-          <div className="relative border-r border-slate-200">
+          <div className="relative border-r border-slate-200 bg-slate-50">
             {timeSlots.map((slot) => (
-              <div
-                key={slot}
-                className={`flex items-start justify-end border-b border-slate-100 pr-2 text-[10px] leading-tight ${
-                  slot.endsWith(':00') ? 'font-medium text-slate-600' : 'text-slate-400'
-                } ${isLunchHourSlot(slot) ? 'agenda-lunch-slot' : ''}`}
-                style={{ height: SLOT_HEIGHT_PX }}
-              >
-                {formatSchedulerSlotLabel(slot)}
-              </div>
+              <SchedulerTimeGutterLabel key={slot} slot={slot} heightPx={SLOT_HEIGHT_PX} />
             ))}
           </div>
 
