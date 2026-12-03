@@ -21,6 +21,7 @@ import {
   deliverAgendaRecord,
   isExplicitAgendaDelete,
   mergeAgendaServerRecord,
+  mergeScheduleColumnServerRecord,
   shouldAckScheduleColumn,
 } from '../../shared/agendaAppointmentMerge.js'
 
@@ -231,16 +232,38 @@ describe('rename silla — ACK y empate anti «Silla 1»', () => {
 
   test('preferLocalChairNameOnStampTie: empate conserva Consultorio 1', () => {
     const ts = '2026-12-02T12:00:00.000Z'
-    const local = { name: 'Consultorio 1', updatedAt: ts }
+    const local = { name: 'Consultorio 1', updatedAt: ts, id: 'silla-1' }
     const applied = { name: 'Silla 1', updatedAt: ts, id: 'silla-1' }
     const next = preferLocalChairNameOnStampTie(local, applied)
     assert.equal(next.name, 'Consultorio 1')
   })
 
-  test('preferLocalChairNameOnStampTie: remoto más nuevo gana el nombre', () => {
-    const local = { name: 'Consultorio 1', updatedAt: '2026-12-02T11:00:00.000Z' }
-    const applied = { name: 'Silla 1', updatedAt: '2026-12-02T12:00:00.000Z' }
-    assert.equal(preferLocalChairNameOnStampTie(local, applied).name, 'Silla 1')
+  test('preferLocalChairNameOnStampTie: fábrica remota NO pisa rename aunque sea más nueva', () => {
+    const local = {
+      name: 'Consultorio 1',
+      updatedAt: '2026-12-02T11:00:00.000Z',
+      id: 'silla-1',
+    }
+    const applied = {
+      name: 'Silla 1',
+      updatedAt: '2026-12-02T12:00:00.000Z',
+      id: 'silla-1',
+    }
+    assert.equal(preferLocalChairNameOnStampTie(local, applied).name, 'Consultorio 1')
+  })
+
+  test('preferLocalChairNameOnStampTie: rename remoto no-fábrica más nuevo sí gana', () => {
+    const local = {
+      name: 'Consultorio 1',
+      updatedAt: '2026-12-02T11:00:00.000Z',
+      id: 'silla-1',
+    }
+    const applied = {
+      name: 'Consultorio Norte',
+      updatedAt: '2026-12-02T12:00:00.000Z',
+      id: 'silla-1',
+    }
+    assert.equal(preferLocalChairNameOnStampTie(local, applied).name, 'Consultorio Norte')
   })
 
   test('cliente no usa ACK legado de sillas por conteo', () => {
@@ -248,5 +271,20 @@ describe('rename silla — ACK y empate anti «Silla 1»', () => {
     assert.match(sync, /const legacyColumns = false/)
     assert.match(sync, /preferLocalChairNameOnStampTie/)
     assert.match(sync, /pendingSync === true \|\| !row\.lastSyncedAt/)
+  })
+
+  test('servidor mergeScheduleColumnServerRecord no revierte Consultorio 1 a Silla 1', () => {
+    const prev = {
+      syncId: 'silla-1',
+      updatedAt: '2026-12-02T11:00:00.000Z',
+      payload: { name: 'Consultorio 1', order: 0 },
+    }
+    const next = {
+      syncId: 'silla-1',
+      updatedAt: '2026-12-02T12:00:00.000Z',
+      payload: { name: 'Silla 1', order: 0 },
+    }
+    const merged = mergeScheduleColumnServerRecord(prev, next)
+    assert.equal(merged.payload.name, 'Consultorio 1')
   })
 })

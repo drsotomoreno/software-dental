@@ -71,6 +71,13 @@ export function useScheduleColumns() {
       updatedAt: now,
       pendingSync: true,
     })
+    try {
+      const { rememberChairName } = await import('@/utils/chairNamePreferences')
+      rememberChairName(id, trimmed, clinicId)
+      if (syncId !== id) rememberChairName(syncId, trimmed, clinicId)
+    } catch {
+      /* best-effort */
+    }
     const pushed = await pushAgendaBestEffort(syncId)
     if (!pushed) {
       await db.scheduleColumns.update(id, { pendingSync: true, name: trimmed, syncId })
@@ -124,6 +131,13 @@ export function useScheduleColumns() {
           explicitDelete: true,
           syncId: existing.syncId || id,
         })
+        try {
+          const { forgetChairName } = await import('@/utils/chairNamePreferences')
+          forgetChairName(id, clinicId)
+          if (existing.syncId) forgetChairName(existing.syncId, clinicId)
+        } catch {
+          /* best-effort */
+        }
       } else {
         await db.scheduleColumns.put({
           id,

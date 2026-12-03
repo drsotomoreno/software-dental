@@ -29,20 +29,56 @@ export function shouldAckScheduleColumn(stored, incoming) {
   return stamp(stored) >= stamp(incoming)
 }
 
+const FACTORY_SEED_CHAIR_NAMES = new Set(['Silla 1', 'Silla 2', 'Consultorio 3'])
+
+export function isFactorySeedChairName(name) {
+  return FACTORY_SEED_CHAIR_NAMES.has(String(name || '').trim())
+}
+
 /**
- * Tras aplicar remoto en empate de stamp, conservar el nombre local
- * (anti-regresión «Consultorio 1» → «Silla 1» en F5).
- * Si el remoto es estrictamente más nuevo, gana su nombre.
+ * El nombre de silla lo decide el usuario.
+ * Un remoto de fábrica («Silla 1») nunca pisa un rename local («Consultorio 1»),
+ * aunque traiga stamp más nuevo.
+ */
+export function resolveUserOwnedChairName(input = {}) {
+  const localName = String(input.localName || '').trim()
+  const remoteName = String(input.remoteName || '').trim()
+  if (!localName) return remoteName
+  if (!remoteName || localName === remoteName) return localName
+  if (!isFactorySeedChairName(localName) && isFactorySeedChairName(remoteName)) {
+    return localName
+  }
+  const localStamp = Number(input.localStamp) || 0
+  const remoteStamp = Number(input.remoteStamp) || 0
+  if (localStamp >= remoteStamp) return localName
+  return remoteName
+}
+
+/**
+ * Tras merge LWW, conservar el nombre que el usuario ya personalizó.
  */
 export function preferLocalChairNameOnStampTie(local, applied) {
   if (!local || !applied || typeof local !== 'object' || typeof applied !== 'object') {
     return applied
   }
-  if (stamp(applied) > stamp(local)) return applied
-  const localName = agendaEntityDisplayName(local)
-  if (!localName) return applied
-  if (localName === agendaEntityDisplayName(applied)) return applied
-  return { ...applied, name: local.name }
+  const resolved = resolveUserOwnedChairName({
+    localName: agendaEntityDisplayName(local),
+    remoteName: agendaEntityDisplayName(applied),
+    localStamp: stamp(local),
+    remoteStamp: stamp(applied),
+  })
+  const appliedName = agendaEntityDisplayName(applied)
+  if (resolved === appliedName) return applied
+  if (applied.payload && typeof applied.payload === 'object') {
+    return {
+      ...applied,
+      name: resolved,
+      payload: { ...applied.payload, name: resolved },
+      // Conservar stamp local del rename para que el siguiente push gane en el servidor.
+      updatedAt: local.updatedAt || applied.updatedAt,
+    }
+  }
+  return { ...applied, name: resolved, updatedAt: local.updatedAt || applied.updatedAt }
 }
 
 export function isExplicitAgendaDelete(record) {
@@ -117,4 +153,14 @@ export function mergeAgendaServerRecord(prev, next) {
   delete payload.explicitDelete
   payload.deletedAt = null
   return { ...merged, deletedAt: null, payload }
+}
+
+/**
+ * Merge de sillas: LWW normal + el nombre personalizado del usuario no vuelve a «Silla 1».
+ */
+export function mergeScheduleColumnServerRecord(prev, next) {
+  const merged = mergeAgendaServerRecord(prev, next)
+  if (!prev || !merged) return merged
+  const protectedName = preferLocalChairNameOnStampTie(prev, merged)
+  return protectedName
 }

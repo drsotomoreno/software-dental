@@ -23,6 +23,7 @@ import { mergeSyncedRecordNonDestructive } from '../../shared/clinicalSyncMerge.
 import {
   deliverAgendaList,
   mergeAgendaServerRecord,
+  mergeScheduleColumnServerRecord,
   shouldAckScheduleColumn,
 } from '../../shared/agendaAppointmentMerge.js'
 import { omitHeavyClinicalDraftForms } from '../../shared/clinicalSyncHeavyPayload.js'
@@ -177,11 +178,10 @@ function mergeDiagnosticAidServerRecord(prev, next) {
 
 function mergeClinicalEntityRecord(prev, next, entityKey) {
   if (entityKey === 'diagnosticAids') return mergeDiagnosticAidServerRecord(prev, next)
-  if (
-    entityKey === 'appointments' ||
-    entityKey === 'scheduleColumns' ||
-    entityKey === 'scheduleBlocks'
-  ) {
+  if (entityKey === 'scheduleColumns') {
+    return mergeScheduleColumnServerRecord(prev, next)
+  }
+  if (entityKey === 'appointments' || entityKey === 'scheduleBlocks') {
     return mergeAgendaServerRecord(prev, next)
   }
   const merged = mergeClinicalEntityBody(prev, next, entityKey)

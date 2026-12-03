@@ -244,8 +244,10 @@ export function AgendaScheduler() {
           pruneUnusedDefaultSeedColumns,
         } = await import('@/utils/healAgendaColumns')
         await healOrphanAgendaColumnIds()
+        const { applyRememberedChairNames } = await import('@/utils/chairNamePreferences')
+        const restoredNames = await applyRememberedChairNames()
         const pruned = await pruneUnusedDefaultSeedColumns()
-        if (pruned.pruned > 0) {
+        if (pruned.pruned > 0 || restoredNames > 0) {
           try {
             const { pushAgendaNow } = await import('@/services/clinicalSyncService')
             await pushAgendaNow({ writeEmergencyOnFailure: true })

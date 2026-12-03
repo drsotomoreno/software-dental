@@ -52,6 +52,15 @@ export function isUnalteredFactorySeedColumn(column: {
   return FACTORY_SEED_SCHEDULE_COLUMNS.some((seed) => seed.id === id && seed.name === name)
 }
 
+const FACTORY_SEED_NAMES = new Set(
+  FACTORY_SEED_SCHEDULE_COLUMNS.map((seed) => seed.name),
+)
+
+/** Nombre típico del seed automático («Silla 1», etc.). */
+export function isFactorySeedChairName(name?: string | null): boolean {
+  return FACTORY_SEED_NAMES.has(String(name || '').trim())
+}
+
 /**
  * Pure: ids de seed fantasma a eliminar.
  * Conserva sillas del usuario (cualquier nombre propio, p. ej. Consultorio 1 / 2).
@@ -128,18 +137,54 @@ export function shouldApplyRemoteAgendaUpdate(
 }
 
 /**
- * En empate de stamp (o local ≥ remoto), conservar el nombre de silla local.
- * Evita que un pull con «Silla 1» pise un rename local con el mismo updatedAt.
+ * El nombre de silla lo decide el usuario.
+ * Nunca permitir que un nombre de fábrica («Silla 1») pise un rename local
+ * (p. ej. «Consultorio 1»), aunque el remoto traiga stamp más nuevo.
  */
-export function preferLocalChairNameOnStampTie<T extends { name?: string; updatedAt?: string | null; deletedAt?: string | null }>(
-  local: { name?: string; updatedAt?: string | null; deletedAt?: string | null },
+export function resolveUserOwnedChairName(input: {
+  localName?: string | null
+  remoteName?: string | null
+  columnId?: string | null
+  localStamp?: number
+  remoteStamp?: number
+}): string {
+  const localName = String(input.localName || '').trim()
+  const remoteName = String(input.remoteName || '').trim()
+  if (!localName) return remoteName
+  if (!remoteName || localName === remoteName) return localName
+
+  const localIsFactory = isUnalteredFactorySeedColumn({
+    id: input.columnId,
+    name: localName,
+  })
+  // Usuario ya personalizó: fábrica remota no puede revertir el nombre.
+  if (!localIsFactory && isFactorySeedChairName(remoteName)) {
+    return localName
+  }
+  const localStamp = Number(input.localStamp) || 0
+  const remoteStamp = Number(input.remoteStamp) || 0
+  if (localStamp >= remoteStamp) return localName
+  return remoteName
+}
+
+/**
+ * Aplica resolveUserOwnedChairName sobre la fila mergeada.
+ */
+export function preferLocalChairNameOnStampTie<
+  T extends { id?: string; name?: string; updatedAt?: string | null; deletedAt?: string | null },
+>(
+  local: { id?: string; name?: string; updatedAt?: string | null; deletedAt?: string | null },
   applied: T,
 ): T {
-  if (agendaLwwStamp(applied) > agendaLwwStamp(local)) return applied
-  const localName = String(local.name || '').trim()
-  if (!localName) return applied
-  if (localName === String(applied.name || '').trim()) return applied
-  return { ...applied, name: local.name }
+  const resolved = resolveUserOwnedChairName({
+    localName: local.name,
+    remoteName: applied.name,
+    columnId: local.id || applied.id,
+    localStamp: agendaLwwStamp(local),
+    remoteStamp: agendaLwwStamp(applied),
+  })
+  if (resolved === String(applied.name || '').trim()) return applied
+  return { ...applied, name: resolved }
 }
 
 /**

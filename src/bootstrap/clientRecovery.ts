@@ -132,6 +132,8 @@ export function clearSyncMarkersPreserveAuth(): void {
     for (let i = 0; i < localStorage.length; i += 1) {
       const key = localStorage.key(i)
       if (!key || preserve.has(key)) continue
+      // Nombres de silla elegidos por el usuario (anti «Silla 1» tras pull).
+      if (key.startsWith('mhd_chair_names_v1_')) continue
       if (
         /lastSyncAt|LastSync|pullCache|clinicPull|mhd_sync_epoch|syncSchema|clinical_sync_health|__doctorSEO/i.test(
           key,

@@ -485,13 +485,17 @@ async function mergeScheduleColumns(records: ClinicalSyncRecord[]): Promise<bool
         local as unknown as Record<string, unknown>,
         next as unknown as Record<string, unknown>,
       ) as ScheduleColumn
-      // Empate LWW: no dejar que «Silla 1» remota pise un rename local.
+      // Nombre del usuario > fábrica remota («Silla 1»), aunque el stamp remoto sea más nuevo.
       next = preferLocalChairNameOnStampTie(local, next)
+      const remoteName = agendaEntityDisplayName(remote)
       const namePreserved =
         String(local.name || '').trim() !== '' &&
         String(next.name || '').trim() === String(local.name || '').trim() &&
-        String(next.name || '').trim() !== agendaEntityDisplayName(remote)
+        String(next.name || '').trim() !== remoteName
       next.pendingSync = namePreserved ? true : false
+      if (namePreserved) {
+        next.updatedAt = local.updatedAt || next.updatedAt
+      }
       sealAgendaDelete(rawRemote, next)
       await db.scheduleColumns.put(next)
       changed = true
@@ -851,6 +855,12 @@ export async function applyFullClinicPull(
     await healOrphanAgendaColumnIds()
   } catch (error) {
     console.warn('[Sync] healOrphanAgendaColumnIds falló:', error)
+  }
+  try {
+    const { applyRememberedChairNames } = await import('@/utils/chairNamePreferences')
+    await applyRememberedChairNames()
+  } catch (error) {
+    console.warn('[Sync] applyRememberedChairNames falló:', error)
   }
   try {
     await restoreAgendaEmergencyAfterPull({
