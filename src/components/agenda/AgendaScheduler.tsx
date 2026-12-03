@@ -25,7 +25,7 @@ import {
 import { es } from 'date-fns/locale'
 import { AgendaDayView } from './AgendaDayView'
 import { AgendaWeekView } from './AgendaWeekView'
-import { AgendaMonthView } from './AgendaMonthView'
+import { AgendaMonthView, buildMonthDays } from './AgendaMonthView'
 import { AgendaViewTabs, type AgendaViewMode } from './AgendaViewTabs'
 import { AgendaPeriodNavigationFrame } from './AgendaPeriodNavigation'
 import { CreateAppointmentModal, type SlotSelection } from './CreateAppointmentModal'
@@ -305,14 +305,23 @@ export function AgendaScheduler() {
   const defaultColumnId = gridColumns[0]?.id ?? ''
 
   const timeSlots = useMemo(() => generateTimeSlots(), [])
+  const monthDays = useMemo(
+    () => (activeView === 'month' ? buildMonthDays(currentDate) : []),
+    [activeView, currentDate],
+  )
   const slotAxes = useMemo(() => {
     if (activeView === 'week') {
       return weekDays.flatMap((day) =>
         gridColumns.map((column) => ({ date: day, columnId: column.id })),
       )
     }
+    if (activeView === 'month') {
+      return monthDays.flatMap((day) =>
+        gridColumns.map((column) => ({ date: day, columnId: column.id })),
+      )
+    }
     return gridColumns.map((column) => ({ date: currentDate, columnId: column.id }))
-  }, [activeView, weekDays, gridColumns, currentDate])
+  }, [activeView, weekDays, monthDays, gridColumns, currentDate])
 
   const selectedKeysRef = useRef(selectedKeys)
   selectedKeysRef.current = selectedKeys
@@ -944,7 +953,6 @@ export function AgendaScheduler() {
 
   const handleViewChange = (view: AgendaViewMode) => {
     setActiveView(view)
-    if (view === 'month') exitSelectionMode()
   }
 
   const openBlockDayModal = () => {
@@ -1026,23 +1034,21 @@ export function AgendaScheduler() {
             <button type="button" onClick={goToday} className="btn-secondary text-xs">
               Hoy
             </button>
-            {activeView !== 'month' && (
-              <button
-                type="button"
-                aria-pressed={selectionMode}
-                onClick={() => {
-                  if (selectionMode) exitSelectionMode()
-                  else setSelectionMode(true)
-                }}
-                className={`text-xs ${
-                  selectionMode
-                    ? 'rounded-lg bg-dental-600 px-3 py-1.5 font-medium text-white'
-                    : 'btn-secondary'
-                }`}
-              >
-                {selectionMode ? 'Selección activa' : 'Seleccionar casillas'}
-              </button>
-            )}
+            <button
+              type="button"
+              aria-pressed={selectionMode}
+              onClick={() => {
+                if (selectionMode) exitSelectionMode()
+                else setSelectionMode(true)
+              }}
+              className={`text-xs ${
+                selectionMode
+                  ? 'rounded-lg bg-dental-600 px-3 py-1.5 font-medium text-white'
+                  : 'btn-secondary'
+              }`}
+            >
+              {selectionMode ? 'Selección activa' : 'Seleccionar casillas'}
+            </button>
             <button
               type="button"
               onClick={() => setBlockMode((prev) => !prev)}
@@ -1103,7 +1109,7 @@ export function AgendaScheduler() {
         </div>
       )}
 
-      {selectionMode && activeView !== 'month' && (
+      {selectionMode && (
         <AgendaSlotBulkBar
           count={selectedSlots.length}
           summary={slotGestureActive ? [] : selectionSummary}
@@ -1179,18 +1185,31 @@ export function AgendaScheduler() {
                 />
               ))}
 
-            {activeView === 'month' && (
-              <AgendaMonthView
-                referenceDate={currentDate}
-                columns={gridColumns}
-                appointments={appointments}
-                blocks={blocks}
-                onDayClick={handleDayFromMonth}
-                onAppointmentClick={setSelectedAppointment}
-                onAppointmentContextMenu={handleAppointmentContextMenu}
-                onDayContextMenu={handleMonthDayContextMenu}
-              />
-            )}
+            {activeView === 'month' &&
+              (gridColumns.length === 0 ? (
+                <div className="card text-center text-sm text-slate-500">
+                  Configure al menos una silla en la vista diaria para crear citas desde el mes.
+                </div>
+              ) : (
+                <AgendaMonthView
+                  referenceDate={currentDate}
+                  columns={gridColumns}
+                  appointments={appointments}
+                  blocks={blocks}
+                  blockMode={blockMode}
+                  onDayClick={handleDayFromMonth}
+                  onAppointmentClick={setSelectedAppointment}
+                  onAppointmentContextMenu={handleAppointmentContextMenu}
+                  onSlotContextMenu={handleSlotContextMenu}
+                  onBlockClick={setSelectedBlock}
+                  selectionMode={selectionMode}
+                  selectedKeys={selectedKeys}
+                  onSlotPress={handleSlotPress}
+                  onColumnPointerDown={handleColumnPointerDown}
+                  onColumnContextMenu={handleColumnContextMenu}
+                  onDayContextMenu={handleMonthDayContextMenu}
+                />
+              ))}
 
             <AgendaCitasList
               appointments={appointments}

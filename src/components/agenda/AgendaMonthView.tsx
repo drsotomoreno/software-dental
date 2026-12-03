@@ -1,52 +1,70 @@
-import { useMemo } from 'react'
-import type { MouseEvent } from 'react'
+import { useEffect, useMemo, useState } from 'react'
+import type { MouseEvent, PointerEvent } from 'react'
 import {
   addDays,
   endOfMonth,
   format,
-  isValid,
   parseISO,
   startOfMonth,
 } from 'date-fns'
 import { es } from 'date-fns/locale'
 import type { Appointment, ScheduleColumn } from '@/types/appointment'
 import type { ScheduleBlock } from '@/types/scheduleBlock'
+import type { SlotSelection } from './CreateAppointmentModal'
 import {
   generateTimeSlots,
-  getAppointmentDisplayClasses,
   getAppointmentPosition,
-  getProcedureLabel,
   isLunchHourSlot,
   SCHEDULER_END_HOUR,
   SCHEDULER_SLOT_MINUTES,
   SCHEDULER_START_HOUR,
 } from '@/constants/procedures'
-import { getBlockSegmentsForColumn, isDayFullyBlocked } from '@/utils/scheduleBlocks'
+import {
+  getBlockSegmentsForColumn,
+  isDayFullyBlocked,
+  isSlotBlocked,
+} from '@/utils/scheduleBlocks'
 import {
   buildColumnIndexMap,
   getChairAbbreviation,
   getChairDisplayStyle,
 } from '@/utils/scheduleColumnStyles'
-import { usePatientPrecautionAlert } from '@/hooks/usePatientPrecautionAlert'
+import { slotKey } from '@/utils/agendaSlotSelection'
+import {
+  AGENDA_SLOT_NOTES_EVENT,
+  noteTextForSlot,
+  readSlotNotes,
+} from '@/utils/agendaSlotNotes'
+import { SchedulerAppointmentCard } from './SchedulerAppointmentCard'
+import { BlockedSlotOverlay } from './BlockedSlotOverlay'
+import { AgendaSlotCell, AgendaSlotSelectionHighlight } from './AgendaSlotCell'
 
 interface AgendaMonthViewProps {
   referenceDate: string
   columns: ScheduleColumn[]
   appointments: Appointment[]
   blocks: ScheduleBlock[]
+  blockMode?: boolean
+  selectionMode?: boolean
+  selectedKeys?: ReadonlySet<string>
   onDayClick: (date: string) => void
   onAppointmentClick?: (appointment: Appointment) => void
   onAppointmentContextMenu?: (event: MouseEvent, appointment: Appointment) => void
+  onSlotContextMenu?: (event: MouseEvent, selection: SlotSelection) => void
+  onBlockClick?: (block: ScheduleBlock) => void
+  onSlotPress?: (event: MouseEvent<HTMLButtonElement>, selection: SlotSelection) => void
+  onColumnPointerDown?: (event: PointerEvent<HTMLElement>) => void
+  onColumnContextMenu?: (event: MouseEvent<HTMLDivElement>) => void
   onDayContextMenu?: (event: MouseEvent, date: string) => void
 }
 
-const SLOT_HEIGHT_PX = 28
+const SLOT_HEIGHT_PX = 32
 const DAY_COLUMN_MIN_WIDTH_PX = 88
 const totalSlots =
   ((SCHEDULER_END_HOUR - SCHEDULER_START_HOUR) * 60) / SCHEDULER_SLOT_MINUTES
 const timelineHeight = totalSlots * SLOT_HEIGHT_PX
 
-function buildMonthDays(referenceDate: string): string[] {
+export function buildMonthDays(referenceDate: string): string[] {
   const anchor = parseISO(`${referenceDate}T12:00:00`)
   const monthStart = startOfMonth(anchor)
   const monthEnd = endOfMonth(anchor)
@@ -59,75 +77,26 @@ function buildMonthDays(referenceDate: string): string[] {
   return days
 }
 
-interface MonthGridAppointmentProps {
-  appointment: Appointment
-  columnName: string
-  chairAbbrev: string
-  onAppointmentClick?: (appointment: Appointment) => void
-  onAppointmentContextMenu?: (event: MouseEvent, appointment: Appointment) => void
-}
-
-function MonthGridAppointment({
-  appointment,
-  columnName,
-  chairAbbrev,
-  onAppointmentClick,
-  onAppointmentContextMenu,
-}: MonthGridAppointmentProps) {
-  const precautionAlert = usePatientPrecautionAlert(appointment.patientId)
-  const hasPrecaution = precautionAlert?.active ?? false
-  const isNoShow = appointment.status === 'no_asistio'
-  const classes = getAppointmentDisplayClasses(appointment)
-  const label = isNoShow ? 'Inasistencia' : getProcedureLabel(appointment.procedureType)
-  const parsedStart = parseISO(String(appointment.startTime || ''))
-  const time = isValid(parsedStart)
-    ? format(parsedStart, 'HH:mm')
-    : String(appointment.startTime || '').slice(11, 16) || '—'
-  const position = getAppointmentPosition(appointment.startTime, appointment.endTime)
-
-  return (
-    <button
-      type="button"
-      onClick={(event) => {
-        event.stopPropagation()
-        onAppointmentClick?.(appointment)
-      }}
-      onContextMenu={(event) => {
-        event.preventDefault()
-        event.stopPropagation()
-        onAppointmentContextMenu?.(event, appointment)
-      }}
-      className={`absolute inset-x-0.5 z-10 overflow-hidden rounded px-1 py-0.5 text-left text-[10px] font-medium shadow-sm ring-1 ring-black/5 ${
-        hasPrecaution ? 'ring-2 ring-red-600' : ''
-      } ${isNoShow ? 'line-through opacity-80' : ''} ${classes.bg100} ${classes.text700}`}
-      style={{ top: position.top, height: position.height }}
-      title={`${columnName} — ${appointment.patientName} — ${label} (${time})${
-        hasPrecaution ? ' — Precaución clínica' : ''
-      }`}
-    >
-      <span className="block truncate leading-tight">
-        <span className="font-bold uppercase">{chairAbbrev}</span>{' '}
-        {appointment.patientName}
-      </span>
-      <span className="block truncate text-[9px] opacity-80">{time}</span>
-    </button>
-  )
-}
-
 /**
- * Vista mensual — grilla tipo hoja (horas × días).
- * Cada día muestra todas las sillas/consultorios del usuario, en paralelo;
- * los bloques usan la duración real de la cita y los colores ya definidos.
- * Reversible: este archivo es el único cambio de presentación mensual.
+ * Vista mensual — grilla tipo hoja (horas × días × todas las sillas).
+ * Misma interacción que día/semana: crear, editar, menú contextual, selección y bloqueos.
  */
 export function AgendaMonthView({
   referenceDate,
   columns,
   appointments,
   blocks,
+  blockMode = false,
+  selectionMode = false,
+  selectedKeys,
   onDayClick,
   onAppointmentClick,
   onAppointmentContextMenu,
+  onSlotContextMenu,
+  onBlockClick,
+  onSlotPress,
+  onColumnPointerDown,
+  onColumnContextMenu,
   onDayContextMenu,
 }: AgendaMonthViewProps) {
   const timeSlots = useMemo(() => generateTimeSlots(), [])
@@ -135,6 +104,13 @@ export function AgendaMonthView({
   const columnIndexMap = useMemo(() => buildColumnIndexMap(columns), [columns])
   const today = format(new Date(), 'yyyy-MM-dd')
   const chairCount = Math.max(columns.length, 1)
+  const [slotNotes, setSlotNotes] = useState(() => readSlotNotes())
+
+  useEffect(() => {
+    const refresh = () => setSlotNotes(readSlotNotes())
+    window.addEventListener(AGENDA_SLOT_NOTES_EVENT, refresh)
+    return () => window.removeEventListener(AGENDA_SLOT_NOTES_EVENT, refresh)
+  }, [])
 
   const appointmentsByDayAndColumn = useMemo(() => {
     const map = new Map<string, Appointment[]>()
@@ -153,7 +129,9 @@ export function AgendaMonthView({
 
   return (
     <div
-      className="agenda-view agenda-view--month card overflow-hidden p-0 agenda-scheduler-root"
+      className={`agenda-view agenda-view--month card overflow-hidden p-0 agenda-scheduler-root ${
+        selectionMode ? 'select-none' : ''
+      }`}
       data-view="month"
       data-month-layout="sheet-grid"
       onContextMenu={(e) => e.preventDefault()}
@@ -173,15 +151,20 @@ export function AgendaMonthView({
               </span>
             )
           })}
+          {blockMode && !selectionMode && (
+            <span className="rounded-full bg-amber-100 px-2 py-0.5 text-[10px] font-medium text-amber-800">
+              Modo bloqueo activo — clic en un horario para bloquear
+            </span>
+          )}
         </div>
       )}
 
       {columns.length === 0 ? (
         <div className="px-4 py-8 text-center text-sm text-slate-500">
-          Configure al menos una silla en la vista diaria para ver la grilla mensual.
+          Configure al menos una silla en la vista diaria para usar la grilla mensual.
         </div>
       ) : (
-        <div className="overflow-x-auto">
+        <div className={`overflow-x-auto ${selectionMode ? 'select-none' : ''}`}>
           <div
             className="grid min-w-max"
             style={{
@@ -275,75 +258,108 @@ export function AgendaMonthView({
 
             {monthDays.map((day) =>
               columns.map((column, columnIndex) => {
-                const dayBlocked = isDayFullyBlocked(day, blocks)
-                const dayColumnAppointments =
-                  appointmentsByDayAndColumn.get(`${day}::${column.id}`) ?? []
-                const segments = getBlockSegmentsForColumn(day, column.id, blocks)
                 const chairStyle = getChairDisplayStyle(
                   columnIndexMap.get(column.id) ?? columnIndex,
                 )
+                const dayColumnAppointments =
+                  appointmentsByDayAndColumn.get(`${day}::${column.id}`) ?? []
 
                 return (
                   <div
                     key={`${day}-${column.id}-timeline`}
-                    className={`relative border-r border-slate-200 ${
-                      dayBlocked ? 'bg-black/80' : ''
-                    }`}
+                    data-agenda-column="true"
+                    className="relative border-r border-slate-200"
                     style={{ height: timelineHeight }}
-                    onClick={() => onDayClick(day)}
-                    onContextMenu={(event) => {
-                      event.preventDefault()
-                      event.stopPropagation()
-                      onDayContextMenu?.(event, day)
-                    }}
-                    role="presentation"
+                    onPointerDown={onColumnPointerDown}
+                    onContextMenu={onColumnContextMenu}
                   >
-                    {timeSlots.map((slot, slotIndex) => (
-                      <div
-                        key={slot}
-                        className={`absolute w-full border-b border-slate-100 ${
-                          isLunchHourSlot(slot) && !dayBlocked ? 'agenda-lunch-slot' : ''
-                        }`}
-                        style={{
-                          top: `${(slotIndex / totalSlots) * 100}%`,
-                          height: `${(1 / totalSlots) * 100}%`,
-                        }}
+                    {timeSlots.map((slot, slotIndex) => {
+                      const blocked = isSlotBlocked(day, slot, column.id, blocks)
+                      const selection = { columnId: column.id, date: day, startTime: slot }
+                      const selected = selectedKeys?.has(slotKey(selection)) ?? false
+                      const lunch = isLunchHourSlot(slot)
+                      const appointmentNote = dayColumnAppointments.find(
+                        (appointment) =>
+                          appointment.startTime.slice(11, 16) <= slot &&
+                          appointment.endTime.slice(11, 16) > slot &&
+                          appointment.notes?.trim(),
+                      )?.notes
+                      const note =
+                        appointmentNote?.trim() || noteTextForSlot(slotNotes, selection)
+                      return (
+                        <AgendaSlotCell
+                          key={slot}
+                          blocked={blocked}
+                          blockMode={blockMode}
+                          lunch={lunch}
+                          selected={selected}
+                          selectionMode={selectionMode}
+                          top={`${(slotIndex / totalSlots) * 100}%`}
+                          height={`${(1 / totalSlots) * 100}%`}
+                          slotMarker={slotKey(selection)}
+                          note={note}
+                          ariaLabel={
+                            selectionMode
+                              ? `Seleccionar ${day} ${column.name} a las ${slot}`
+                              : blocked
+                                ? `Horario bloqueado ${day} ${column.name} ${slot}`
+                                : blockMode
+                                  ? `Bloquear ${day} ${column.name} a las ${slot}`
+                                  : `Crear cita el ${day} en ${column.name} a las ${slot}`
+                          }
+                          onClick={(event) => onSlotPress?.(event, selection)}
+                          onContextMenu={(event) => {
+                            event.preventDefault()
+                            event.stopPropagation()
+                            onSlotContextMenu?.(event, selection)
+                          }}
+                        />
+                      )
+                    })}
+
+                    <div className={selectionMode ? 'pointer-events-none' : undefined}>
+                      <BlockedSlotOverlay
+                        segments={getBlockSegmentsForColumn(day, column.id, blocks)}
+                        onBlockClick={onBlockClick}
                       />
-                    ))}
+                    </div>
 
-                    {!dayBlocked &&
-                      segments.map((segment) => (
+                    {dayColumnAppointments.map((apt) => {
+                      const pos = getAppointmentPosition(apt.startTime, apt.endTime)
+                      return (
                         <div
-                          key={`${segment.block.id ?? segment.block.syncId ?? segment.top}-${segment.block.startTime ?? 'all'}`}
-                          className="pointer-events-none absolute inset-x-0 z-[5] bg-black/85"
-                          style={{ top: segment.top, height: segment.height }}
-                          title={segment.block.reason || 'Horario bloqueado'}
-                        />
-                      ))}
+                          key={apt.id}
+                          className="pointer-events-none absolute z-20 w-full px-0.5"
+                          style={{ top: pos.top, height: pos.height }}
+                        >
+                          <div
+                            className={
+                              selectionMode
+                                ? 'pointer-events-none h-full'
+                                : 'pointer-events-auto h-full'
+                            }
+                          >
+                            <SchedulerAppointmentCard
+                              appointment={apt}
+                              columnName={column.name}
+                              chairStyle={chairStyle}
+                              compact
+                              onClick={onAppointmentClick}
+                              onContextMenu={onAppointmentContextMenu}
+                            />
+                          </div>
+                        </div>
+                      )
+                    })}
 
-                    {!dayBlocked &&
-                      dayColumnAppointments.map((appointment) => (
-                        <MonthGridAppointment
-                          key={String(appointment.id ?? `${appointment.startTime}-${appointment.patientName}`)}
-                          appointment={appointment}
-                          columnName={column.name}
-                          chairAbbrev={getChairAbbreviation(column.name)}
-                          onAppointmentClick={onAppointmentClick}
-                          onAppointmentContextMenu={onAppointmentContextMenu}
-                        />
-                      ))}
-
-                    {dayBlocked && (
-                      <div className="pointer-events-none absolute inset-0 flex items-center justify-center">
-                        <span className="rotate-180 text-[9px] font-semibold uppercase tracking-widest text-slate-300 [writing-mode:vertical-rl]">
-                          Día bloqueado
-                        </span>
-                      </div>
-                    )}
-
-                    <div
-                      className={`pointer-events-none absolute inset-x-0 top-0 h-0.5 ${chairStyle.dot500}`}
-                      aria-hidden
+                    <AgendaSlotSelectionHighlight
+                      timeSlots={timeSlots}
+                      totalSlots={totalSlots}
+                      selectedTimes={timeSlots.filter((slot) =>
+                        selectedKeys?.has(
+                          slotKey({ columnId: column.id, date: day, startTime: slot }),
+                        ),
+                      )}
                     />
                   </div>
                 )
@@ -356,8 +372,8 @@ export function AgendaMonthView({
       <p className="border-t border-slate-200 bg-slate-50 px-4 py-2 text-xs text-slate-500">
         {format(parseISO(`${referenceDate}T12:00:00`), 'MMMM yyyy', { locale: es })}
         {' — '}
-        Grilla mensual (horas × días, todas las sillas). Clic en un día o casilla para abrir la
-        agenda diaria.
+        Clic en un horario vacío para agendar; clic en una cita para verla o editarla. El
+        encabezado del día abre la agenda diaria.
       </p>
     </div>
   )
