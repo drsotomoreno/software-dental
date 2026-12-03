@@ -39,7 +39,7 @@ export function AgendaSlotCell({
       aria-label={ariaLabel}
       onClick={onClick}
       onContextMenu={onContextMenu}
-      className={`absolute w-full border-b border-slate-100 transition ${
+      className={`absolute w-full border-b border-black transition ${
         selectionMode ? 'z-40 touch-none' : ''
       } ${
         selectionMode

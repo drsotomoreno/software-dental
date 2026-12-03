@@ -11,7 +11,7 @@ export function SchedulerTimeGutterLabel({
   const hourMark = slot.endsWith(':00')
   return (
     <div
-      className={`flex items-start justify-end border-b border-slate-200 bg-slate-50 px-1 pt-0.5 ${
+      className={`flex items-start justify-end border-b border-black bg-slate-50 px-1 pt-0.5 ${
         isLunchHourSlot(slot) ? 'agenda-lunch-slot' : ''
       }`}
       style={{ height: heightPx }}

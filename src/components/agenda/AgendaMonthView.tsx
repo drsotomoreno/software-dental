@@ -175,7 +175,7 @@ export function AgendaMonthView({
               gridTemplateColumns: `88px repeat(${monthDays.length * chairCount}, minmax(${DAY_COLUMN_MIN_WIDTH_PX}px, 1fr))`,
             }}
           >
-            <div className="sticky left-0 z-30 border-b border-r border-slate-200 bg-slate-50 p-2" />
+            <div className="sticky left-0 z-30 border-b border-r border-black bg-slate-50 p-2" />
 
             {monthDays.map((day) => {
               const parsed = parseISO(`${day}T12:00:00`)
@@ -198,7 +198,7 @@ export function AgendaMonthView({
                     event.stopPropagation()
                     onDayContextMenu?.(event, day)
                   }}
-                  className={`border-b border-r border-slate-200 transition ${
+                  className={`border-b border-r border-black transition ${
                     dayBlocked
                       ? 'bg-black text-white hover:bg-slate-900'
                       : isToday
@@ -233,7 +233,7 @@ export function AgendaMonthView({
               )
             })}
 
-            <div className="sticky left-0 z-30 border-b border-r border-slate-200 bg-slate-50 p-1" />
+            <div className="sticky left-0 z-30 border-b border-r border-black bg-slate-50 p-1" />
             {monthDays.map((day) =>
               columns.map((column, columnIndex) => {
                 const style = getChairDisplayStyle(
@@ -242,7 +242,7 @@ export function AgendaMonthView({
                 return (
                   <div
                     key={`${day}-${column.id}-label`}
-                    className={`border-b border-r border-slate-200 px-1 py-1 text-center text-[9px] font-semibold ${style.bg100} ${style.text700}`}
+                    className={`border-b border-r border-black px-1 py-1 text-center text-[9px] font-semibold ${style.bg100} ${style.text700}`}
                     title={column.name}
                   >
                     <span className="line-clamp-2 leading-tight">
@@ -253,7 +253,7 @@ export function AgendaMonthView({
               }),
             )}
 
-            <div className="sticky left-0 z-20 border-r border-slate-200 bg-slate-50">
+            <div className="sticky left-0 z-20 border-r border-black bg-slate-50">
               {timeSlots.map((slot) => (
                 <SchedulerTimeGutterLabel key={slot} slot={slot} heightPx={SLOT_HEIGHT_PX} />
               ))}
@@ -271,7 +271,7 @@ export function AgendaMonthView({
                   <div
                     key={`${day}-${column.id}-timeline`}
                     data-agenda-column="true"
-                    className="relative border-r border-slate-200"
+                    className="relative border-r border-black"
                     style={{ height: timelineHeight }}
                     onPointerDown={onColumnPointerDown}
                     onContextMenu={onColumnContextMenu}

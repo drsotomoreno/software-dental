@@ -130,7 +130,7 @@ export function AgendaWeekView({
             gridTemplateColumns: `92px repeat(${weekDays.length * columnCount}, minmax(${minColumnWidth}px, 1fr))`,
           }}
         >
-          <div className="border-b border-r border-slate-200 bg-slate-50 p-2" />
+          <div className="border-b border-r border-black bg-slate-50 p-2" />
 
           {weekDays.map((day, dayIndex) => {
             const parsed = parseISO(`${day}T12:00:00`)
@@ -147,7 +147,7 @@ export function AgendaWeekView({
                 day={day}
                 dayBlocked={dayBlocked}
                 onBlockDay={onBlockDay}
-                className={`border-b border-r border-slate-200 text-center ${
+                className={`border-b border-r border-black text-center ${
                   dayBlocked ? 'bg-black text-white' : isToday ? 'bg-dental-50' : 'bg-slate-50'
                 }`}
                 style={{ gridColumn: `span ${columnCount}` }}
@@ -172,7 +172,7 @@ export function AgendaWeekView({
             )
           })}
 
-          <div className="border-b border-r border-slate-200 bg-slate-50 p-1" />
+          <div className="border-b border-r border-black bg-slate-50 p-1" />
 
           {weekDays.map((day) =>
             columns.map((column, columnIndex) => {
@@ -180,7 +180,7 @@ export function AgendaWeekView({
               return (
                 <div
                   key={`${day}-${column.id}`}
-                  className={`border-b border-r border-slate-200 px-1 py-1 text-center text-[10px] font-semibold ${style.bg100} ${style.text700}`}
+                  className={`border-b border-r border-black px-1 py-1 text-center text-[10px] font-semibold ${style.bg100} ${style.text700}`}
                   title={column.name}
                 >
                   <span className="line-clamp-2 leading-tight">{column.name}</span>
@@ -189,7 +189,7 @@ export function AgendaWeekView({
             }),
           )}
 
-          <div className="relative border-r border-slate-200 bg-slate-50">
+          <div className="relative border-r border-black bg-slate-50">
             {timeSlots.map((slot) => (
               <SchedulerTimeGutterLabel key={slot} slot={slot} heightPx={SLOT_HEIGHT_PX} />
             ))}
@@ -205,7 +205,7 @@ export function AgendaWeekView({
                 <div
                   key={`${day}-${column.id}-timeline`}
                   data-agenda-column="true"
-                  className="relative border-r border-slate-200"
+                  className="relative border-r border-black"
                   style={{ height: timelineHeight }}
                   onPointerDown={onColumnPointerDown}
                   onContextMenu={onColumnContextMenu}

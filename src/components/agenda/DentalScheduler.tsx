@@ -142,12 +142,12 @@ export function DentalScheduler({
           }}
         >
           {/* Header */}
-          <div className="sticky top-0 z-20 border-b border-r border-slate-200 bg-slate-50 p-2" />
+          <div className="sticky top-0 z-20 border-b border-r border-black bg-slate-50 p-2" />
           {columns.map((col) => (
             <div
               key={col.id}
               title="Clic derecho para gestionar esta silla"
-              className="sticky top-0 z-20 cursor-context-menu border-b border-r border-slate-200 bg-white p-2 text-center text-sm font-semibold text-slate-700"
+              className="sticky top-0 z-20 cursor-context-menu border-b border-r border-black bg-white p-2 text-center text-sm font-semibold text-slate-700"
               onContextMenu={(event) => {
                 event.preventDefault()
                 event.stopPropagation()
@@ -159,7 +159,7 @@ export function DentalScheduler({
           ))}
 
           {/* Time labels + column timelines */}
-          <div className="relative border-r border-slate-200 bg-slate-50">
+          <div className="relative border-r border-black bg-slate-50">
             {timeSlots.map((slot) => (
               <SchedulerTimeGutterLabel key={slot} slot={slot} heightPx={SLOT_HEIGHT_PX} />
             ))}
@@ -169,7 +169,7 @@ export function DentalScheduler({
             <div
               key={col.id}
               data-agenda-column="true"
-              className="relative border-r border-slate-200"
+              className="relative border-r border-black"
               style={{ height: timelineHeight }}
               onPointerDown={onColumnPointerDown}
               onContextMenu={onColumnContextMenu}
