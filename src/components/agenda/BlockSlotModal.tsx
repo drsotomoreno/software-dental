@@ -39,7 +39,10 @@ export function BlockSlotModal({
     setStartTime(selection?.startTime ?? '09:00')
     const endMin = timeToMinutes(selection?.startTime ?? '09:00') + 30
     setEndTime(minutesToTime(endMin))
-    setColumnScope(selection?.columnId ?? 'all')
+    // «Bloquear día» / full_day: todas las sillas por defecto (no la primera del grid).
+    setColumnScope(
+      defaultType === 'full_day' ? 'all' : selection?.columnId || 'all',
+    )
     setReason('')
     setError('')
   }, [isOpen, selection, defaultDate, defaultType])
@@ -96,7 +99,10 @@ export function BlockSlotModal({
             </button>
             <button
               type="button"
-              onClick={() => setBlockType('full_day')}
+              onClick={() => {
+                setBlockType('full_day')
+                setColumnScope('all')
+              }}
               className={`flex-1 rounded-lg border px-3 py-2 text-sm font-medium ${
                 blockType === 'full_day'
                   ? 'border-slate-900 bg-black text-white'

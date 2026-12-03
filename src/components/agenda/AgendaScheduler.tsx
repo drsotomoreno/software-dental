@@ -391,7 +391,13 @@ export function AgendaScheduler() {
     const anchor = { date: clicked.date, startTime: clicked.startTime, columnId: clicked.columnId }
     const range = singleContiguousRange(slots)
     const dayAlreadyBlocked = Boolean(
-      clicked.date && isDayFullyBlocked(clicked.date, blocksRef.current),
+      clicked.date &&
+        isDayFullyBlocked(
+          clicked.date,
+          blocksRef.current,
+          undefined,
+          columnsRef.current.map((column) => column.id),
+        ),
     )
 
     const items: AgendaContextMenuItem[] = [
@@ -967,15 +973,16 @@ export function AgendaScheduler() {
 
   const openBlockDayModal = useCallback(
     (date: string = currentDate) => {
+      // columnId vacío: el modal full_day aplica a todas las sillas, no solo C1.
       setBlockSelection({
-        columnId: gridColumns[0]?.id ?? '',
+        columnId: '',
         date,
         startTime: '09:00',
       })
       setBlockModalType('full_day')
       setBlockModalOpen(true)
     },
-    [currentDate, gridColumns],
+    [currentDate],
   )
 
   const goPrevious = () => {

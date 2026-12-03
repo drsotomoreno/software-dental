@@ -23,17 +23,29 @@ function appliesToColumn(block: ScheduleBlock, columnId: string): boolean {
   return !block.columnId || block.columnId === columnId
 }
 
+/**
+ * ¿El día está bloqueado?
+ * - Con `columnId`: esa silla tiene un full_day (global o de esa columna).
+ * - Sin `columnId`: hay un full_day global, o —si se pasan `allColumnIds`—
+ *   cada silla tiene cobertura full_day (evita marcar el encabezado cuando
+ *   solo se bloqueó C1).
+ */
 export function isDayFullyBlocked(
   date: string,
   blocks: ScheduleBlock[],
   columnId?: string,
+  allColumnIds?: readonly string[],
 ): boolean {
-  return blocks.some(
-    (block) =>
-      block.date === date &&
-      block.type === 'full_day' &&
-      (columnId ? appliesToColumn(block, columnId) : true),
+  const dayFull = blocks.filter(
+    (block) => block.date === date && block.type === 'full_day',
   )
+  if (columnId) {
+    return dayFull.some((block) => appliesToColumn(block, columnId))
+  }
+  if (dayFull.some((block) => !block.columnId)) return true
+  const ids = (allColumnIds ?? []).map((id) => String(id || '').trim()).filter(Boolean)
+  if (ids.length === 0) return dayFull.length > 0
+  return ids.every((id) => dayFull.some((block) => appliesToColumn(block, id)))
 }
 
 export function findBlockAtSlot(

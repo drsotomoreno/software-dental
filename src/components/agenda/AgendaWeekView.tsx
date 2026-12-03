@@ -135,7 +135,12 @@ export function AgendaWeekView({
           {weekDays.map((day, dayIndex) => {
             const parsed = parseISO(`${day}T12:00:00`)
             const isToday = day === format(new Date(), 'yyyy-MM-dd')
-            const dayBlocked = isDayFullyBlocked(day, blocks)
+            const dayBlocked = isDayFullyBlocked(
+              day,
+              blocks,
+              undefined,
+              columns.map((column) => column.id),
+            )
             return (
               <AgendaDayBlockAffordance
                 key={day}

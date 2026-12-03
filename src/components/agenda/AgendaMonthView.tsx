@@ -180,7 +180,12 @@ export function AgendaMonthView({
             {monthDays.map((day) => {
               const parsed = parseISO(`${day}T12:00:00`)
               const isToday = day === today
-              const dayBlocked = isDayFullyBlocked(day, blocks)
+              const dayBlocked = isDayFullyBlocked(
+                day,
+                blocks,
+                undefined,
+                columns.map((column) => column.id),
+              )
               return (
                 <AgendaDayBlockAffordance
                   key={`${day}-head`}
