@@ -15,11 +15,13 @@ import {
   localTombstoneBlocksRemote,
   isLegacyEntityAck,
   planMissingScheduleColumnIds,
+  preferLocalChairNameOnStampTie,
 } from './agendaMergeRules.ts'
 import {
   deliverAgendaRecord,
   isExplicitAgendaDelete,
   mergeAgendaServerRecord,
+  shouldAckScheduleColumn,
 } from '../../shared/agendaAppointmentMerge.js'
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '../..')
@@ -193,5 +195,58 @@ describe('agenda no se pierde en silencio', () => {
     })
     assert.equal(revived.deletedAt, '2026-12-01T16:00:00.000Z')
     assert.equal(deliverAgendaRecord(tomb).deletedAt, '2026-12-01T16:00:00.000Z')
+  })
+})
+
+describe('rename silla — ACK y empate anti «Silla 1»', () => {
+  test('shouldAckScheduleColumn: existencia sin mismo nombre → no ACK', () => {
+    const stored = {
+      syncId: 'silla-1',
+      updatedAt: '2026-12-02T10:00:00.000Z',
+      payload: { name: 'Silla 1' },
+    }
+    const incoming = {
+      syncId: 'silla-1',
+      updatedAt: '2026-12-02T12:00:00.000Z',
+      payload: { name: 'Consultorio 1' },
+    }
+    // LWW rechazó (incoming más nuevo pero simulamos stored viejo tras reject…):
+    // si el store NO tiene el nombre entrante, no hay ACK.
+    assert.equal(shouldAckScheduleColumn(stored, incoming), false)
+  })
+
+  test('shouldAckScheduleColumn: mismo nombre y stamp >= → ACK', () => {
+    const stored = {
+      syncId: 'silla-1',
+      updatedAt: '2026-12-02T12:00:00.000Z',
+      payload: { name: 'Consultorio 1' },
+    }
+    const incoming = {
+      syncId: 'silla-1',
+      updatedAt: '2026-12-02T12:00:00.000Z',
+      payload: { name: 'Consultorio 1' },
+    }
+    assert.equal(shouldAckScheduleColumn(stored, incoming), true)
+  })
+
+  test('preferLocalChairNameOnStampTie: empate conserva Consultorio 1', () => {
+    const ts = '2026-12-02T12:00:00.000Z'
+    const local = { name: 'Consultorio 1', updatedAt: ts }
+    const applied = { name: 'Silla 1', updatedAt: ts, id: 'silla-1' }
+    const next = preferLocalChairNameOnStampTie(local, applied)
+    assert.equal(next.name, 'Consultorio 1')
+  })
+
+  test('preferLocalChairNameOnStampTie: remoto más nuevo gana el nombre', () => {
+    const local = { name: 'Consultorio 1', updatedAt: '2026-12-02T11:00:00.000Z' }
+    const applied = { name: 'Silla 1', updatedAt: '2026-12-02T12:00:00.000Z' }
+    assert.equal(preferLocalChairNameOnStampTie(local, applied).name, 'Silla 1')
+  })
+
+  test('cliente no usa ACK legado de sillas por conteo', () => {
+    const sync = readFileSync(join(root, 'src/services/clinicalSyncService.ts'), 'utf8')
+    assert.match(sync, /const legacyColumns = false/)
+    assert.match(sync, /preferLocalChairNameOnStampTie/)
+    assert.match(sync, /pendingSync === true \|\| !row\.lastSyncedAt/)
   })
 })

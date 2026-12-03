@@ -11,6 +11,40 @@ function stamp(record) {
   return Math.max(deleted, updated)
 }
 
+/** Nombre visible de silla (payload sync o fila Dexie). */
+export function agendaEntityDisplayName(record) {
+  if (!record || typeof record !== 'object') return ''
+  const payload = record.payload && typeof record.payload === 'object' ? record.payload : null
+  return String(payload?.name ?? record.name ?? '').trim()
+}
+
+/**
+ * ACK de silla solo si el store ya refleja el nombre entrante.
+ * Evita limpiar pendingSync en el cliente cuando el LWW rechazó el rename
+ * (existencia del syncId no basta → F5 devolvía «Silla 1»).
+ */
+export function shouldAckScheduleColumn(stored, incoming) {
+  if (!stored || !incoming) return false
+  if (agendaEntityDisplayName(stored) !== agendaEntityDisplayName(incoming)) return false
+  return stamp(stored) >= stamp(incoming)
+}
+
+/**
+ * Tras aplicar remoto en empate de stamp, conservar el nombre local
+ * (anti-regresión «Consultorio 1» → «Silla 1» en F5).
+ * Si el remoto es estrictamente más nuevo, gana su nombre.
+ */
+export function preferLocalChairNameOnStampTie(local, applied) {
+  if (!local || !applied || typeof local !== 'object' || typeof applied !== 'object') {
+    return applied
+  }
+  if (stamp(applied) > stamp(local)) return applied
+  const localName = agendaEntityDisplayName(local)
+  if (!localName) return applied
+  if (localName === agendaEntityDisplayName(applied)) return applied
+  return { ...applied, name: local.name }
+}
+
 export function isExplicitAgendaDelete(record) {
   if (!record || typeof record !== 'object') return false
   const payload = record.payload && typeof record.payload === 'object' ? record.payload : {}

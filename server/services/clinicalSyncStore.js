@@ -20,7 +20,11 @@ import { odontogramRecordHasMarks } from './odontogramMerge.js'
 import { conservarFechaApertura } from '../../shared/patientOpenedAt.js'
 import { clinicKeyInScope } from '../../shared/clinicalSyncScope.js'
 import { mergeSyncedRecordNonDestructive } from '../../shared/clinicalSyncMerge.js'
-import { deliverAgendaList, mergeAgendaServerRecord } from '../../shared/agendaAppointmentMerge.js'
+import {
+  deliverAgendaList,
+  mergeAgendaServerRecord,
+  shouldAckScheduleColumn,
+} from '../../shared/agendaAppointmentMerge.js'
 import { omitHeavyClinicalDraftForms } from '../../shared/clinicalSyncHeavyPayload.js'
 import {
   isCanonicalUuid,
@@ -1004,6 +1008,12 @@ function prepareIncomingClinicalRows(rows, target, rejectedOut = null) {
 
 function mergeIncomingMap(target, incoming, clinicId, acceptedKey, accepted, aliasIds = []) {
   let count = 0
+  const ackIdsKey =
+    acceptedKey === 'scheduleColumns'
+      ? 'scheduleColumnSyncIds'
+      : acceptedKey === 'scheduleBlocks'
+        ? 'scheduleBlockSyncIds'
+        : null
   for (const raw of Array.isArray(incoming) ? incoming : []) {
     if (!clinicKeyInScope(rawClinicId(raw), clinicId, aliasIds)) {
       accepted.rejected = (accepted.rejected || 0) + 1
@@ -1016,6 +1026,17 @@ function mergeIncomingMap(target, incoming, clinicId, acceptedKey, accepted, ali
     if (merged !== prev) {
       target[record.syncId] = merged
       count += 1
+    }
+    if (ackIdsKey && acceptedKey === 'scheduleColumns') {
+      const stored = target[record.syncId]
+      if (shouldAckScheduleColumn(stored, record)) {
+        accepted[ackIdsKey].push(record.syncId)
+      }
+    } else if (ackIdsKey && acceptedKey === 'scheduleBlocks') {
+      const stored = target[record.syncId]
+      if (stored && stamp(stored) >= stamp(record)) {
+        accepted[ackIdsKey].push(record.syncId)
+      }
     }
   }
   accepted[acceptedKey] = count
@@ -1643,16 +1664,6 @@ export async function pushClinicSnapshot(clinicId, body = {}, aliasIds = []) {
       accepted,
       aliasIds,
     )
-    if (Array.isArray(body.scheduleColumns)) {
-      for (const raw of body.scheduleColumns) {
-        const record = normalizeRecord(raw, canonical)
-        if (!record) continue
-        if (!clinicKeyInScope(rawClinicId(raw), canonical, aliasIds)) continue
-        if (clinic.scheduleColumns[record.syncId]) {
-          accepted.scheduleColumnSyncIds.push(record.syncId)
-        }
-      }
-    }
 
     mergeIncomingMap(
       clinic.scheduleBlocks,
@@ -1662,16 +1673,6 @@ export async function pushClinicSnapshot(clinicId, body = {}, aliasIds = []) {
       accepted,
       aliasIds,
     )
-    if (Array.isArray(body.scheduleBlocks)) {
-      for (const raw of body.scheduleBlocks) {
-        const record = normalizeRecord(raw, canonical)
-        if (!record) continue
-        if (!clinicKeyInScope(rawClinicId(raw), canonical, aliasIds)) continue
-        if (clinic.scheduleBlocks[record.syncId]) {
-          accepted.scheduleBlockSyncIds.push(record.syncId)
-        }
-      }
-    }
     const rejectedDraftSyncIds = []
     body.clinicalRecords = prepareIncomingClinicalRows(
       body.clinicalRecords,

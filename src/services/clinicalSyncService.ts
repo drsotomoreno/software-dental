@@ -20,10 +20,10 @@ import {
 import { conservarFechaApertura } from '../../shared/patientOpenedAt.js'
 import { preserveOmittedLocalFields } from '../../shared/clinicalSyncMerge.js'
 import {
+  agendaEntityDisplayName,
   deliverAgendaRecord,
   isExplicitAgendaDelete,
 } from '../../shared/agendaAppointmentMerge.js'
-import { isLegacyEntityAck } from '@/utils/agendaMergeRules'
 import { renderCitas, syncCitasToLocalStorage } from '@/utils/agendaStorage'
 import {
   applyClinicSnapshot,
@@ -298,8 +298,10 @@ async function resolveLocalPatientId(remote: ClinicalSyncRecord): Promise<string
 }
 
 import {
+  isLegacyEntityAck,
   mergeShouldSkipLocal,
   localTombstoneBlocksRemote,
+  preferLocalChairNameOnStampTie,
   shouldApplyRemoteAgendaUpdate,
 } from '@/utils/agendaMergeRules'
 
@@ -469,12 +471,27 @@ async function mergeScheduleColumns(records: ClinicalSyncRecord[]): Promise<bool
     next.syncId = remote.syncId
     next.pendingSync = false
     if (local) {
-      if (!remote.deletedAt && !shouldApplyRemoteAgendaUpdate(remote, local)) continue
+      if (!remote.deletedAt && !shouldApplyRemoteAgendaUpdate(remote, local)) {
+        // Local más nuevo: reencolar rename si el servidor aún tiene «Silla 1».
+        const localName = String(local.name || '').trim()
+        const remoteName = agendaEntityDisplayName(remote)
+        if (localName && remoteName && localName !== remoteName && local.pendingSync !== true) {
+          await db.scheduleColumns.update(local.id, { pendingSync: true })
+          changed = true
+        }
+        continue
+      }
       next = preserveOmittedLocalFields(
         local as unknown as Record<string, unknown>,
         next as unknown as Record<string, unknown>,
       ) as ScheduleColumn
-      next.pendingSync = false
+      // Empate LWW: no dejar que «Silla 1» remota pise un rename local.
+      next = preferLocalChairNameOnStampTie(local, next)
+      const namePreserved =
+        String(local.name || '').trim() !== '' &&
+        String(next.name || '').trim() === String(local.name || '').trim() &&
+        String(next.name || '').trim() !== agendaEntityDisplayName(remote)
+      next.pendingSync = namePreserved ? true : false
       sealAgendaDelete(rawRemote, next)
       await db.scheduleColumns.put(next)
       changed = true
@@ -629,11 +646,18 @@ async function pushAllLocal(
   const appointments = appointmentsRaw.filter(
     (row) => !row.clinicId || rowBelongsToClinicScope(row.clinicId, clinicId),
   )
-  const columns = columnsRaw.filter(
+  const columnsScoped = columnsRaw.filter(
     (row) => !row.clinicId || rowBelongsToClinicScope(row.clinicId, clinicId),
   )
-  const blocks = blocksRaw.filter(
+  // Solo sillas dirty: evita ACK falso sobre snapshot viejo «Silla 1» tras un rename.
+  const columns = columnsScoped.filter(
+    (row) => row.pendingSync === true || !row.lastSyncedAt,
+  )
+  const blocksScoped = blocksRaw.filter(
     (row) => !row.clinicId || rowBelongsToClinicScope(row.clinicId, clinicId),
+  )
+  const blocks = blocksScoped.filter(
+    (row) => row.pendingSync === true || !row.lastSyncedAt,
   )
 
   const patientRecords = patients
@@ -722,12 +746,8 @@ async function pushAllLocal(
     acceptedIdCount: acceptedAppointmentSyncIds.size,
     rejected,
   })
-  const legacyColumns = isLegacyEntityAck({
-    sent: columnRecords.length,
-    acceptedCount: Number(payload?.accepted?.scheduleColumns) || 0,
-    acceptedIdCount: acceptedColumnSyncIds.size,
-    rejected,
-  })
+  // Sillas: nunca ACK por conteo legado — exige scheduleColumnSyncIds con nombre reflejado.
+  const legacyColumns = false
   const legacyBlocks = isLegacyEntityAck({
     sent: blockRecords.length,
     acceptedCount: Number(payload?.accepted?.scheduleBlocks) || 0,
@@ -759,6 +779,20 @@ async function pushAllLocal(
     for (const row of columns) {
       const syncId = String(row.syncId || row.id || '')
       if (!legacyColumns && (!syncId || !acceptedColumnSyncIds.has(syncId))) continue
+      // Si hubo otro rename desde el snapshot del push, no borrar pendingSync.
+      const current = await db.scheduleColumns.get(row.id)
+      if (
+        current &&
+        agendaEntityDisplayName(current) !== agendaEntityDisplayName(row) &&
+        agendaEntityDisplayName(current) !== ''
+      ) {
+        await db.scheduleColumns.update(row.id, {
+          pendingSync: true,
+          clinicId,
+          syncId: current.syncId || syncId,
+        })
+        continue
+      }
       acceptedSyncIds.push(syncId)
       await db.scheduleColumns.update(row.id, {
         pendingSync: false,
@@ -1087,6 +1121,14 @@ export async function restoreAgendaEmergencyAfterPull(remoteMaps: {
       : null
 
     if (remote && stampOf(remote) >= stampOf(row)) {
+      if (row.entity === 'scheduleColumn') {
+        const remoteName = agendaEntityDisplayName(remote)
+        const emergencyName = agendaEntityDisplayName(row)
+        if (remoteName && emergencyName && remoteName !== emergencyName) {
+          // Stamp remoto gana pero el nombre no coincide: no confirmar; reintentar restore/push.
+          continue
+        }
+      }
       confirmed.push(row.syncId)
       continue
     }

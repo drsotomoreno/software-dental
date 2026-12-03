@@ -85,6 +85,21 @@ export function shouldApplyRemoteAgendaUpdate(
 }
 
 /**
+ * En empate de stamp (o local ≥ remoto), conservar el nombre de silla local.
+ * Evita que un pull con «Silla 1» pise un rename local con el mismo updatedAt.
+ */
+export function preferLocalChairNameOnStampTie<T extends { name?: string; updatedAt?: string | null; deletedAt?: string | null }>(
+  local: { name?: string; updatedAt?: string | null; deletedAt?: string | null },
+  applied: T,
+): T {
+  if (agendaLwwStamp(applied) > agendaLwwStamp(local)) return applied
+  const localName = String(local.name || '').trim()
+  if (!localName) return applied
+  if (localName === String(applied.name || '').trim()) return applied
+  return { ...applied, name: local.name }
+}
+
+/**
  * pendingSync local protege edits en vuelo frente a pull.
  *
  * Tumba remota (deletedAt/serverUpdatedAt) vs edit local (updatedAt):

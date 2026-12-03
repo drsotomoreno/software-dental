@@ -4,12 +4,23 @@ import { getCurrentClinicId } from '@/services/clinicalSyncState'
 import { generateId } from '@/utils'
 import { isActiveScheduleColumn } from '@/types/appointment'
 
-async function pushAgendaBestEffort(): Promise<void> {
+async function pushAgendaBestEffort(expectedSyncId?: string): Promise<boolean> {
   try {
     const { pushAgendaNow } = await import('@/services/clinicalSyncService')
-    await pushAgendaNow({ writeEmergencyOnFailure: true })
+    const result = await pushAgendaNow({ writeEmergencyOnFailure: true })
+    if (!result.ok) return false
+    if (
+      expectedSyncId &&
+      Array.isArray(result.acceptedSyncIds) &&
+      result.acceptedSyncIds.length > 0 &&
+      !result.acceptedSyncIds.includes(expectedSyncId)
+    ) {
+      return false
+    }
+    return true
   } catch (error) {
     console.warn('[agenda] pushAgendaNow (sillas) falló:', error)
+    return false
   }
 }
 
@@ -42,13 +53,28 @@ export function useScheduleColumns() {
   const renameColumn = async (id: string, name: string) => {
     const clinicId = getCurrentClinicId()
     if (!clinicId) throw new Error('Inicie sesión para gestionar sillas.')
-    await db.scheduleColumns.update(id, {
-      name,
+    const existing = await db.scheduleColumns.get(id)
+    if (!existing || existing.deletedAt) {
+      throw new Error('Silla no encontrada.')
+    }
+    const trimmed = name.trim()
+    if (!trimmed) throw new Error('El nombre de la silla no puede estar vacío.')
+    const syncId = existing.syncId || id
+    const now = new Date().toISOString()
+    // put completo + syncId estable: evita update parcial que no persiste el rename.
+    await db.scheduleColumns.put({
+      ...existing,
+      id,
+      syncId,
+      name: trimmed,
       clinicId,
-      updatedAt: new Date().toISOString(),
+      updatedAt: now,
       pendingSync: true,
     })
-    await pushAgendaBestEffort()
+    const pushed = await pushAgendaBestEffort(syncId)
+    if (!pushed) {
+      await db.scheduleColumns.update(id, { pendingSync: true, name: trimmed, syncId })
+    }
   }
 
   /**
