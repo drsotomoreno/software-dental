@@ -21,6 +21,7 @@ import { getChairDisplayStyle } from '@/utils/scheduleColumnStyles'
 import { SchedulerAppointmentCard } from './SchedulerAppointmentCard'
 import { BlockedSlotOverlay } from './BlockedSlotOverlay'
 import { AgendaSlotCell, AgendaSlotSelectionHighlight } from './AgendaSlotCell'
+import { AgendaDayBlockAffordance } from './AgendaDayBlockAffordance'
 import type { SlotSelection } from './CreateAppointmentModal'
 import { slotKey } from '@/utils/agendaSlotSelection'
 import {
@@ -44,6 +45,7 @@ interface AgendaWeekViewProps {
   onSlotPress?: (event: MouseEvent<HTMLButtonElement>, selection: SlotSelection) => void
   onColumnPointerDown?: (event: PointerEvent<HTMLElement>) => void
   onColumnContextMenu?: (event: MouseEvent<HTMLDivElement>) => void
+  onBlockDay?: (date: string) => void
 }
 
 const SLOT_HEIGHT_PX = 40
@@ -69,6 +71,7 @@ export function AgendaWeekView({
   onSlotPress,
   onColumnPointerDown,
   onColumnContextMenu,
+  onBlockDay,
 }: AgendaWeekViewProps) {
   const timeSlots = useMemo(() => generateTimeSlots(), [])
   const [slotNotes, setSlotNotes] = useState(() => readSlotNotes())
@@ -133,12 +136,16 @@ export function AgendaWeekView({
             const isToday = day === format(new Date(), 'yyyy-MM-dd')
             const dayBlocked = isDayFullyBlocked(day, blocks)
             return (
-              <div
+              <AgendaDayBlockAffordance
                 key={day}
-                className={`border-b border-r border-slate-200 p-2 text-center ${
+                day={day}
+                dayBlocked={dayBlocked}
+                onBlockDay={onBlockDay}
+                className={`border-b border-r border-slate-200 text-center ${
                   dayBlocked ? 'bg-black text-white' : isToday ? 'bg-dental-50' : 'bg-slate-50'
                 }`}
                 style={{ gridColumn: `span ${columnCount}` }}
+                title={`Bloquear o revisar el ${format(parsed, "d 'de' MMMM", { locale: es })}`}
               >
                 <p
                   className={`text-[10px] font-medium uppercase ${dayBlocked ? 'text-slate-300' : 'text-slate-500'}`}
@@ -155,7 +162,7 @@ export function AgendaWeekView({
                 >
                   {dayBlocked ? 'Bloqueado' : format(parsed, 'MMM', { locale: es })}
                 </p>
-              </div>
+              </AgendaDayBlockAffordance>
             )
           })}
 

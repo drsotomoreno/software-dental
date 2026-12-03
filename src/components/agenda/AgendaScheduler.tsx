@@ -955,15 +955,18 @@ export function AgendaScheduler() {
     setActiveView(view)
   }
 
-  const openBlockDayModal = () => {
-    setBlockSelection({
-      columnId: gridColumns[0]?.id ?? '',
-      date: currentDate,
-      startTime: '09:00',
-    })
-    setBlockModalType('full_day')
-    setBlockModalOpen(true)
-  }
+  const openBlockDayModal = useCallback(
+    (date: string = currentDate) => {
+      setBlockSelection({
+        columnId: gridColumns[0]?.id ?? '',
+        date,
+        startTime: '09:00',
+      })
+      setBlockModalType('full_day')
+      setBlockModalOpen(true)
+    },
+    [currentDate, gridColumns],
+  )
 
   const goPrevious = () => {
     if (activeView === 'day') {
@@ -1062,7 +1065,7 @@ export function AgendaScheduler() {
             </button>
             <button
               type="button"
-              onClick={openBlockDayModal}
+              onClick={() => openBlockDayModal()}
               className="btn-secondary text-xs"
             >
               Bloquear día
@@ -1182,6 +1185,7 @@ export function AgendaScheduler() {
                   onSlotPress={handleSlotPress}
                   onColumnPointerDown={handleColumnPointerDown}
                   onColumnContextMenu={handleColumnContextMenu}
+                  onBlockDay={openBlockDayModal}
                 />
               ))}
 
@@ -1198,6 +1202,7 @@ export function AgendaScheduler() {
                   blocks={blocks}
                   blockMode={blockMode}
                   onDayClick={handleDayFromMonth}
+                  onBlockDay={openBlockDayModal}
                   onAppointmentClick={setSelectedAppointment}
                   onAppointmentContextMenu={handleAppointmentContextMenu}
                   onSlotContextMenu={handleSlotContextMenu}

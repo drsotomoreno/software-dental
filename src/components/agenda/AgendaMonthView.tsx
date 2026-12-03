@@ -38,6 +38,7 @@ import {
 import { SchedulerAppointmentCard } from './SchedulerAppointmentCard'
 import { BlockedSlotOverlay } from './BlockedSlotOverlay'
 import { AgendaSlotCell, AgendaSlotSelectionHighlight } from './AgendaSlotCell'
+import { AgendaDayBlockAffordance } from './AgendaDayBlockAffordance'
 
 interface AgendaMonthViewProps {
   referenceDate: string
@@ -48,6 +49,7 @@ interface AgendaMonthViewProps {
   selectionMode?: boolean
   selectedKeys?: ReadonlySet<string>
   onDayClick: (date: string) => void
+  onBlockDay?: (date: string) => void
   onAppointmentClick?: (appointment: Appointment) => void
   onAppointmentContextMenu?: (event: MouseEvent, appointment: Appointment) => void
   onSlotContextMenu?: (event: MouseEvent, selection: SlotSelection) => void
@@ -90,6 +92,7 @@ export function AgendaMonthView({
   selectionMode = false,
   selectedKeys,
   onDayClick,
+  onBlockDay,
   onAppointmentClick,
   onAppointmentContextMenu,
   onSlotContextMenu,
@@ -178,16 +181,18 @@ export function AgendaMonthView({
               const isToday = day === today
               const dayBlocked = isDayFullyBlocked(day, blocks)
               return (
-                <button
+                <AgendaDayBlockAffordance
                   key={`${day}-head`}
-                  type="button"
-                  onClick={() => onDayClick(day)}
+                  day={day}
+                  dayBlocked={dayBlocked}
+                  onOpenDay={() => onDayClick(day)}
+                  onBlockDay={onBlockDay}
                   onContextMenu={(event) => {
                     event.preventDefault()
                     event.stopPropagation()
                     onDayContextMenu?.(event, day)
                   }}
-                  className={`border-b border-r border-slate-200 px-1 py-2 text-center transition ${
+                  className={`border-b border-r border-slate-200 transition ${
                     dayBlocked
                       ? 'bg-black text-white hover:bg-slate-900'
                       : isToday
@@ -218,7 +223,7 @@ export function AgendaMonthView({
                   {dayBlocked && (
                     <p className="text-[9px] uppercase tracking-wide text-slate-400">Bloqueado</p>
                   )}
-                </button>
+                </AgendaDayBlockAffordance>
               )
             })}
 
