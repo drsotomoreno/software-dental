@@ -71,7 +71,13 @@ export function SchedulerAppointmentCard({
             {label}
           </p>
         )}
-        <p className={`text-[10px] ${isNoShow ? 'text-red-100' : 'text-slate-500'}`}>
+        <p
+          className={`mt-0.5 inline-flex max-w-full truncate rounded px-1.5 py-0.5 text-[12px] font-semibold tabular-nums tracking-tight ${
+            isNoShow
+              ? 'bg-red-950/40 text-red-50'
+              : 'bg-slate-900/10 text-slate-800'
+          }`}
+        >
           {start} – {end}
         </p>
         {!compact && hasPrecaution && (
