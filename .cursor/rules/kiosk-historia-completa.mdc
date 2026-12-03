@@ -1,0 +1,50 @@
+---
+description: Invariantes tableta/kiosk → valoración → Historia Completa (no repetir caso Kevin)
+globs:
+  - server/services/kiosk.service.js
+  - server/services/kioskSignature.service.js
+  - src/services/kioskSignatureApply.ts
+  - src/pages/NewPatientPage.tsx
+  - src/pages/PatientDetailPage.tsx
+  - src/utils/promoteValuatedToFullHistory.ts
+  - shared/kioskIntakeBridge.js
+  - shared/clinicalFormPreserve.js
+alwaysApply: false
+---
+
+# Tableta / kiosco → Historia Completa
+
+## Problema que no debe repetirse
+
+Paciente creado en tableta (firma + sí/no) abría ficha vacía; «Pasar a Historia
+Completa» con cédula ya existente descartaba presupuesto; `valuationOnly`
+quedaba en true en el servidor aunque Dexie lo hubiera puesto en false.
+
+## Invariantes
+
+1. **Intake atómico**: `saveKioskIntake` publica patient **y** `drafts[]` con
+   `valuationDraft` (anamnesis clínica vía `tabletAnswersToAnamnesis`), más
+   `kioskIntakeSignature` en el patient.
+2. **IDs**: `patientId` placeholder (`nuevo-paciente`) se reemplaza por el
+   `syncId` real al guardar la firma; `documentId` de UI puede seguir siendo
+   `identificacion:nuevo-paciente`.
+3. **Cliente INTAKE**: `applyKioskSignature` escribe firma en patient y siembra
+   `savePatientValuationDraft`; si el patient aún no está en Dexie, reintenta.
+4. **Cédula existente**: Nuevo Paciente **une** la valoración al patient kiosco;
+   no rechaza solo con «Ya existe un paciente…».
+5. **Promote**: usar `promoteValuatedToFullHistory` (valuation + clinical +
+   `valuationOnly: false` + ciclo de sync). No afirmar éxito si online y
+   `pendingSync` sigue true.
+6. **RDS**: `keepRicherClinicalForm` — un shell vacío no borra anamnesis ni
+   presupuesto ya guardados.
+7. **Firmas clínicas**: la evolución sigue sin firma de paciente (Res. 1995).
+
+## Al editar
+
+- No nullificar `valuationDraft` en omitHeavy / pull slim.
+- No quitar el seed de draft del push de kiosco.
+- No volver al rechazo duro por documento duplicado sin merge.
+- Mantener tests: `shared/kioskIntakeBridge.test.js`,
+  `shared/clinicalFormPreserve.test.js`,
+  `server/services/kioskIntakeDraft.guard.test.js`,
+  `src/utils/promoteValuatedToFullHistory.test.js`.

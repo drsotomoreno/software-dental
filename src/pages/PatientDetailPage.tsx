@@ -113,6 +113,7 @@ import {
 } from '@/utils/clinicalEmergencyDraft'
 import { clinicalDocumentRichness, clinicalFormHasContent } from '../../shared/clinicalRecordGuard.js'
 import { mergeKioskIntakeIntoClinicalForm } from '../../shared/kioskIntakeBridge.js'
+import { promoteValuatedToFullHistory } from '@/utils/promoteValuatedToFullHistory'
 import { shouldAdoptIncomingValuation } from '../../shared/patientIdentity.js'
 import { computeClinicalFormHash } from '../../shared/clinicalFormHash.js'
 import { preferGeneralBudgetSections } from '../../shared/clinicalBudgetMerge.js'
@@ -1489,7 +1490,7 @@ export function PatientDetailPage() {
   }
 
   const handleConvertToFullHistory = async () => {
-    if (!id || !patientForm) return
+    if (!id || !patientForm || !clinicalData) return
 
     const validationError = validatePatientForm(patientForm)
     if (validationError) {
@@ -1500,9 +1501,6 @@ export function PatientDetailPage() {
     setSaving(true)
     try {
       await persistValuationDraft()
-      if (clinicalData) {
-        await savePatientClinicalDraft(id, { ...clinicalData, valuationConsent: consentMetadata ?? clinicalData.valuationConsent ?? null }, odontogram)
-      }
 
       if (consentMetadata) {
         await recordValuationConsentAudit({
@@ -1513,13 +1511,32 @@ export function PatientDetailPage() {
         })
       }
 
-      await db.patients.update(toDexiePrimaryKey(id), {
-        valuationOnly: false,
-        phase: budgetAccepted ? 'TRATAMIENTO_ACEPTADO' : DEFAULT_PATIENT_PHASE,
-        updatedAt: new Date().toISOString(),
+      const result = await promoteValuatedToFullHistory({
+        patientRouteId: String(patient?.syncId || id),
+        patientDexieId: patient?.id ?? id,
+        clinicalData: {
+          ...clinicalData,
+          valuationConsent: consentMetadata ?? clinicalData.valuationConsent ?? null,
+        },
+        odontogram,
+        budgetAccepted,
+        patient: patient
+          ? {
+              kioskIntakeSignature: patient.kioskIntakeSignature,
+              anamnesis: (patient as { anamnesis?: unknown }).anamnesis,
+            }
+          : null,
       })
 
-      setMessage('Paciente pasó a historia clínica completa.')
+      if (!result.ok) {
+        setMessage(result.reason || 'Error al pasar a historia completa.')
+        return
+      }
+
+      setMessage(
+        result.reason ||
+          'Paciente pasó a historia clínica completa.',
+      )
       setActiveSection('all')
     } catch {
       setMessage('Error al pasar a historia completa.')

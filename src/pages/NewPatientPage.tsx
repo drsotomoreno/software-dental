@@ -17,8 +17,9 @@ import {
   buildValuationConsentMetadata,
   recordValuationConsentAudit,
 } from '@/utils/valuationConsent'
-import { savePatientClinicalDraft, savePatientValuationDraft } from '@/utils/patientClinicalDraft'
+import { savePatientValuationDraft } from '@/utils/patientClinicalDraft'
 import { mergeKioskIntakeIntoClinicalForm } from '../../shared/kioskIntakeBridge.js'
+import { promoteValuatedToFullHistory } from '@/utils/promoteValuatedToFullHistory'
 import { reassignPendingRdaToPatient } from '@/services/rdaExternalHistoryService'
 import { getStoredApiAuth } from '@/services/apiAuthService'
 import { accessTier } from '@/utils/subscriptionAccess'
@@ -136,19 +137,34 @@ export function NewPatientPage() {
           ? toStoredInternationalPhone(form.companionPhone)
           : form.companionPhone,
         kioskIntakeSignature: form.kioskIntakeSignature ?? existing.kioskIntakeSignature,
-        ...(withHistory
-          ? { phase: 'TRATAMIENTO_ACEPTADO' as const, valuationOnly: false }
-          : {}),
         valuationConsent: resolvedConsent ?? existing.valuationConsent,
         updatedAt: new Date().toISOString(),
       })
       if (withHistory) {
-        await savePatientClinicalDraft(routeId, draft, odontogram)
+        const promoted = await promoteValuatedToFullHistory({
+          patientRouteId: routeId,
+          patientDexieId: existing.id,
+          clinicalData: draft,
+          odontogram,
+          budgetAccepted: Boolean(resolvedConsent?.consentimientoValoracionAceptado),
+          patient: existing as { anamnesis?: unknown; kioskIntakeSignature?: typeof form.kioskIntakeSignature },
+        })
+        if (!promoted.ok) {
+          setError(promoted.reason || 'No se pudo pasar a historia completa.')
+          return null
+        }
+        showToast(promoted.reason || 'Paciente unido y pasado a historia completa.')
         navigate(`/pacientes/${encodeURIComponent(routeId)}`, {
           state: { draftClinicalData: draft, resetHistoryView: true },
         })
       } else {
         await savePatientValuationDraft(routeId, draft)
+        try {
+          const { runClinicalSyncCycle } = await import('@/services/clinicalSyncService')
+          await runClinicalSyncCycle()
+        } catch {
+          /* Dexie ya tiene la valoración */
+        }
         showToast('La valoración quedó unida al paciente que ya estaba registrado.')
         navigate('/pacientes-valorados')
       }

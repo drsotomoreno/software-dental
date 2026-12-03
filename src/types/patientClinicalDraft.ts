@@ -59,6 +59,7 @@ export type ClinicalAuditSource =
   | 'emergency_recovery'
   | 'sync_pull'
   | 'sync_push_ack'
+  | 'kiosk_intake'
 
 export interface ClinicalAuditLogEntry {
   id: string

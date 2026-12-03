@@ -15,9 +15,19 @@ import type { DigitalSignature, SignatureCaptureMetadata } from '@/types/signatu
 import { normalizeTreatmentPlanAuthorization } from '@/types/treatmentPlanAuthorization'
 import { signatureMetaFromKioskForm } from '@/utils/kioskSignatureMeta'
 import { isSignatureDataUrl, isSignatureDriveRef } from '../../shared/signatureDriveRef.js'
+import { createEmptyAnamnesis } from '@/types/anamnesis'
+import { createEmptyClinicalForm } from '@/components/clinical/ClinicalHistoryForm'
 import { getLatestClinicalRecord, listPatientClinicalRecords } from '@/utils/clinicalRecordSnapshot'
 import { getPatientByRouteId, toPatientForeignKey } from '@/utils/patientId'
-import { getPatientClinicalDraft, savePatientClinicalDraft } from '@/utils/patientClinicalDraft'
+import {
+  getPatientClinicalDraft,
+  savePatientClinicalDraft,
+  savePatientValuationDraft,
+} from '@/utils/patientClinicalDraft'
+import {
+  isTabletAnamnesis,
+  tabletAnswersToAnamnesis,
+} from '../../shared/kioskIntakeBridge.js'
 
 export const KIOSK_SIGNATURE_APPLIED_EVENT = 'mhd:kiosk-signature-applied'
 
@@ -136,20 +146,64 @@ export async function applyKioskSignature(
   }
 
   if (detail.documentType === 'INTAKE') {
+    const stamp: KioskIntakeSignature = {
+      patientSignatureDataUrl: signature,
+      signedAt,
+      signerName: detail.signerName,
+      signerDocument: detail.signerDocument,
+      signerIsGuardian: detail.signerIsGuardian,
+      ipAddress: detail.ipAddress || undefined,
+      kioskDeviceId: detail.kioskDeviceId || undefined,
+    }
+    const formData = asRecord(event.formData)
+    const tabletAnamnesis = asRecord(formData.anamnesis)
+    const draftRoute =
+      text(event.intake?.syncId) ||
+      text(patient?.syncId) ||
+      (patient?.id != null ? String(patient.id) : '') ||
+      patientKey
+
+    const seedValuationDraft = async (targetRoute: string) => {
+      const existing = await getPatientClinicalDraft(targetRoute)
+      const base = existing?.valuationDraft
+        ? { ...existing.valuationDraft }
+        : createEmptyClinicalForm()
+      const anamnesis = isTabletAnamnesis(tabletAnamnesis)
+        ? tabletAnswersToAnamnesis(base.anamnesis ?? createEmptyAnamnesis(), tabletAnamnesis)
+        : base.anamnesis ?? createEmptyAnamnesis()
+      await savePatientValuationDraft(
+        targetRoute,
+        { ...base, anamnesis },
+        { source: 'kiosk_intake' },
+      )
+    }
+
     if (patient?.id != null) {
-      const stamp: KioskIntakeSignature = {
-        patientSignatureDataUrl: signature,
-        signedAt,
-        signerName: detail.signerName,
-        signerDocument: detail.signerDocument,
-        signerIsGuardian: detail.signerIsGuardian,
-        ipAddress: detail.ipAddress || undefined,
-        kioskDeviceId: detail.kioskDeviceId || undefined,
-      }
       await db.patients.update(patient.id, {
         kioskIntakeSignature: stamp,
         updatedAt: signedAt,
+        ...(isTabletAnamnesis(tabletAnamnesis) ? { anamnesis: tabletAnamnesis } : {}),
       })
+      try {
+        await seedValuationDraft(draftRoute)
+      } catch {
+        // El evento UI sigue; el pull del draft sembrado en servidor cubre el hueco.
+      }
+    } else {
+      // Alta aún no en Dexie: reintentar tras el pull del patient kiosco.
+      window.setTimeout(() => {
+        void (async () => {
+          const retryKey = text(event.intake?.syncId) || patientKey
+          const again = await findPatient(retryKey)
+          if (!again?.id) return
+          await db.patients.update(again.id, {
+            kioskIntakeSignature: stamp,
+            updatedAt: signedAt,
+            ...(isTabletAnamnesis(tabletAnamnesis) ? { anamnesis: tabletAnamnesis } : {}),
+          })
+          await seedValuationDraft(String(again.syncId || again.id))
+        })().catch(() => undefined)
+      }, 1500)
     }
     window.dispatchEvent(new CustomEvent(KIOSK_SIGNATURE_APPLIED_EVENT, { detail }))
     return detail

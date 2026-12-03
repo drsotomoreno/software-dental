@@ -6,7 +6,10 @@ import { withPgClient } from './durableStore.js'
 import { splitSqlStatements } from './consultasRepository.js'
 import { pushClinicSnapshot } from './clinicalSyncStore.js'
 import { isCanonicalUuid, normalizeBirthDate } from '../../shared/patientIdentity.js'
-import { buildKioskIntakeSignature } from '../../shared/kioskIntakeBridge.js'
+import {
+  buildKioskIntakeSignature,
+  tabletAnswersToAnamnesis,
+} from '../../shared/kioskIntakeBridge.js'
 
 const MIGRATION_FILE = join(
   dirname(fileURLToPath(import.meta.url)),
@@ -188,7 +191,49 @@ export async function saveKioskIntake({ clinicId, datosBasicos, anamnesis, signa
     now,
   })
 
-  // Firma solo en PostgreSQL (TEXT). El pull recibe demografía + anamnesis.
+  // Firma solo en PostgreSQL (TEXT). El pull recibe demografía + anamnesis clínica.
+  // Sembrar valuationDraft en el mismo push para que la ficha no abra en blanco.
+  const clinicalAnamnesis = tabletAnswersToAnamnesis(
+    {
+      chiefComplaint: '',
+      currentIllness: '',
+      allergies: { medications: '', anesthesia: '', other: '' },
+      systemicDiseases: [],
+      systemicDiseasesOther: '',
+      criticalMedications: [],
+      currentMedications: '',
+      dentalHistory: '',
+      familyHistory: '',
+    },
+    anamnesisJson,
+  )
+  const valuationDraft = {
+    anamnesis: clinicalAnamnesis,
+    diagnoses: [],
+    treatmentPlan: [],
+    budgetItems: [],
+    budget: { subtotal: 0, discount: 0, total: 0, currency: 'COP' },
+    evolutionNotes: [],
+    informedConsents: [],
+  }
+  const draftPayload = {
+    patientId: publishedSyncId,
+    patientSyncId: publishedSyncId,
+    clinicalRecordId: publishedSyncId,
+    documentNumber: String(datosBasicos.documentNumber || '').trim(),
+    kioskOriginId,
+    clinicalRevision: 1,
+    syncStatus: 'synced',
+    syncError: null,
+    contentHash: 'kiosk-intake',
+    valuationDraft,
+    clinicalDraft: null,
+    odontogramDraft: null,
+    evolutionNotes: [],
+    clinicalUpdatedAt: now,
+    updatedAt: now,
+  }
+
   // No bloquear el ack de la tableta si el snapshot tarda (cola de sync).
   void pushClinicSnapshot(canonicalClinicId, {
     patients: [
@@ -197,6 +242,14 @@ export async function saveKioskIntake({ clinicId, datosBasicos, anamnesis, signa
         clinicId: canonicalClinicId,
         updatedAt: now,
         payload: patientPayload,
+      },
+    ],
+    drafts: [
+      {
+        syncId: `draft:${publishedSyncId}`,
+        clinicId: canonicalClinicId,
+        updatedAt: now,
+        payload: draftPayload,
       },
     ],
   }).catch((error) => {
