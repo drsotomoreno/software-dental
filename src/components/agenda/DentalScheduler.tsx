@@ -42,6 +42,7 @@ interface DentalSchedulerProps {
   onSlotPress?: (event: MouseEvent<HTMLButtonElement>, selection: SlotSelection) => void
   onColumnPointerDown?: (event: PointerEvent<HTMLElement>) => void
   onColumnContextMenu?: (event: MouseEvent<HTMLDivElement>) => void
+  onColumnHeaderContextMenu?: (event: MouseEvent<HTMLDivElement>, column: ScheduleColumn) => void
 }
 const SLOT_HEIGHT_PX = 48
 const totalSlots =
@@ -63,6 +64,7 @@ export function DentalScheduler({
   onSlotPress,
   onColumnPointerDown,
   onColumnContextMenu,
+  onColumnHeaderContextMenu,
 }: DentalSchedulerProps) {
   const timeSlots = useMemo(() => generateTimeSlots(), [])
   const [slotNotes, setSlotNotes] = useState(() => readSlotNotes())
@@ -143,7 +145,13 @@ export function DentalScheduler({
           {columns.map((col) => (
             <div
               key={col.id}
-              className="sticky top-0 z-20 border-b border-r border-slate-200 bg-white p-2 text-center text-sm font-semibold text-slate-700"
+              title="Clic derecho para gestionar esta silla"
+              className="sticky top-0 z-20 cursor-context-menu border-b border-r border-slate-200 bg-white p-2 text-center text-sm font-semibold text-slate-700"
+              onContextMenu={(event) => {
+                event.preventDefault()
+                event.stopPropagation()
+                onColumnHeaderContextMenu?.(event, col)
+              }}
             >
               {col.name}
             </div>

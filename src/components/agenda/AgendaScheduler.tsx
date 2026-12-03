@@ -4,6 +4,7 @@ import {
   useEffect,
   useCallback,
   useRef,
+  type FormEvent,
   type MouseEvent,
   type PointerEvent,
 } from 'react'
@@ -74,6 +75,94 @@ import {
 } from '@/utils/agendaSlotSelection'
 import { markAppointmentNoShow } from '@/utils/appointmentNoShow'
 import { useAuth } from '@/contexts/AuthContext'
+import { getCurrentClinicId } from '@/services/clinicalSyncState'
+
+async function ensureScheduleColumnPersisted(column: ScheduleColumn): Promise<void> {
+  const existing = await db.scheduleColumns.get(column.id)
+  if (existing && !existing.deletedAt) return
+  const clinicId = getCurrentClinicId() || undefined
+  const now = new Date().toISOString()
+  await db.scheduleColumns.put({
+    id: column.id,
+    syncId: column.syncId || column.id,
+    name: column.name,
+    order: Number(column.order) || 0,
+    clinicId,
+    createdAt: column.createdAt || now,
+    updatedAt: now,
+    pendingSync: true,
+  })
+}
+
+function ChairNameDialog({
+  title,
+  description,
+  initialValue,
+  confirmLabel,
+  onClose,
+  onConfirm,
+}: {
+  title: string
+  description: string
+  initialValue: string
+  confirmLabel: string
+  onClose: () => void
+  onConfirm: (name: string) => Promise<void>
+}) {
+  const [value, setValue] = useState(initialValue)
+  const [saving, setSaving] = useState(false)
+  const [error, setError] = useState('')
+
+  const handleSubmit = async (event: FormEvent) => {
+    event.preventDefault()
+    const name = value.trim()
+    if (!name) {
+      setError('Escriba un nombre para continuar.')
+      return
+    }
+    setSaving(true)
+    setError('')
+    try {
+      await onConfirm(name)
+      onClose()
+    } catch (submitError) {
+      setError(submitError instanceof Error ? submitError.message : 'No se pudo guardar.')
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  return (
+    <div className="fixed inset-0 z-[60] flex items-center justify-center bg-black/40 p-4">
+      <div className="w-full max-w-md rounded-xl bg-white p-6 shadow-xl" role="dialog" aria-label={title}>
+        <h3 className="text-lg font-semibold text-slate-900">{title}</h3>
+        <p className="mt-1 text-sm text-slate-600">{description}</p>
+        <form onSubmit={(event) => void handleSubmit(event)} className="mt-4 space-y-3">
+          <label className="label-field" htmlFor="chair-name-input">
+            Nombre
+          </label>
+          <input
+            id="chair-name-input"
+            value={value}
+            onChange={(event) => setValue(event.target.value)}
+            placeholder="Silla o consultorio..."
+            className="input-field text-sm"
+            autoFocus
+          />
+          {error && <p className="text-sm text-red-600">{error}</p>}
+          <div className="flex gap-2 pt-1">
+            <button type="submit" disabled={saving} className="btn-primary flex-1">
+              {saving ? 'Guardando...' : confirmLabel}
+            </button>
+            <button type="button" onClick={onClose} disabled={saving} className="btn-secondary">
+              Cancelar
+            </button>
+          </div>
+        </form>
+      </div>
+    </div>
+  )
+}
 
 export function AgendaScheduler() {
   const { user } = useAuth()
@@ -100,6 +189,17 @@ export function AgendaScheduler() {
     y: number
     items: AgendaContextMenuItem[]
   } | null>(null)
+  const [columnHeaderMenu, setColumnHeaderMenu] = useState<{
+    x: number
+    y: number
+    column: ScheduleColumn
+  } | null>(null)
+  const [chairNameEditor, setChairNameEditor] = useState<
+    | { mode: 'rename'; column: ScheduleColumn }
+    | { mode: 'add' }
+    | null
+  >(null)
+  const [columnHeaderError, setColumnHeaderError] = useState('')
   const [slotAction, setSlotAction] = useState<
     | { kind: 'block'; slots: AgendaSlotRef[] }
     | { kind: 'note'; slots: AgendaSlotRef[]; initial: string }
@@ -266,6 +366,7 @@ export function AgendaScheduler() {
   )
 
   const closeContextMenu = useCallback(() => setContextMenu(null), [])
+  const closeColumnHeaderMenu = useCallback(() => setColumnHeaderMenu(null), [])
 
   const openSelectionMenuRef = useRef<
     (x: number, y: number, clicked: AgendaSlotRef, keys: string[]) => void
@@ -369,6 +470,7 @@ export function AgendaScheduler() {
   }
 
   const presentSelectionMenu = (x: number, y: number, slot: AgendaSlotRef) => {
+    setColumnHeaderMenu(null)
     const keys = selectionForRightClick(slot, selectedKeysRef.current)
     const next = new Set(keys)
     selectedKeysRef.current = next
@@ -417,6 +519,100 @@ export function AgendaScheduler() {
     event.stopPropagation()
     presentSelectionMenu(event.clientX, event.clientY, slot)
   }, [])
+
+  const handleColumnHeaderContextMenu = useCallback(
+    (event: MouseEvent<HTMLDivElement>, column: ScheduleColumn) => {
+      setContextMenu(null)
+      setColumnHeaderError('')
+      setColumnHeaderMenu({ x: event.clientX, y: event.clientY, column })
+    },
+    [],
+  )
+
+  const handleRenameChair = useCallback(
+    async (column: ScheduleColumn, name: string) => {
+      const trimmed = name.trim()
+      if (!trimmed) return
+      setColumnHeaderError('')
+      await ensureScheduleColumnPersisted(column)
+      await renameColumn(column.id, trimmed)
+    },
+    [renameColumn],
+  )
+
+  const handleAddChair = useCallback(
+    async (name: string) => {
+      const trimmed = name.trim()
+      if (!trimmed) return
+      setColumnHeaderError('')
+      await addColumn(trimmed)
+    },
+    [addColumn],
+  )
+
+  const handleDeleteChair = useCallback(
+    async (column: ScheduleColumn) => {
+      setColumnHeaderError('')
+      try {
+        const appointmentsInColumn = await db.appointments
+          .where('columnId')
+          .equals(column.id)
+          .filter((appointment) => !appointment.deletedAt)
+          .count()
+        const blocksInColumn = await db.scheduleBlocks
+          .where('columnId')
+          .equals(column.id)
+          .filter((block) => !block.deletedAt)
+          .count()
+        if (appointmentsInColumn > 0 && blocksInColumn > 0) {
+          setColumnHeaderError(
+            `No se puede eliminar «${column.name}»: tiene citas programadas y horarios bloqueados. Mueva las citas y desbloquee esos horarios antes de eliminarla.`,
+          )
+          return
+        }
+        if (appointmentsInColumn > 0) {
+          setColumnHeaderError('No se puede eliminar una silla con citas programadas.')
+          return
+        }
+        if (blocksInColumn > 0) {
+          setColumnHeaderError(
+            `No se puede eliminar «${column.name}» porque tiene horarios bloqueados. Desbloquee esos horarios antes de eliminarla.`,
+          )
+          return
+        }
+        const confirmed = window.confirm(`¿Eliminar la silla «${column.name}»?`)
+        if (!confirmed) return
+        await ensureScheduleColumnPersisted(column)
+        await deleteColumn(column.id)
+      } catch (error) {
+        setColumnHeaderError(error instanceof Error ? error.message : 'Error al eliminar.')
+      }
+    },
+    [deleteColumn],
+  )
+
+  const columnHeaderMenuItems = useMemo<AgendaContextMenuItem[]>(() => {
+    if (!columnHeaderMenu) return []
+    const column = columnHeaderMenu.column
+    return [
+      {
+        id: 'edit-chair-name',
+        label: 'Editar nombre',
+        onClick: () => setChairNameEditor({ mode: 'rename', column }),
+      },
+      {
+        id: 'delete-chair',
+        label: 'Eliminar silla',
+        danger: true,
+        onClick: () => void handleDeleteChair(column),
+      },
+      {
+        id: 'add-chair',
+        label: 'Agregar silla',
+        onClick: () => setChairNameEditor({ mode: 'add' }),
+      },
+    ]
+  }, [columnHeaderMenu, handleDeleteChair])
 
   const handleMonthDayContextMenu = useCallback(
     (event: MouseEvent, date: string) => {
@@ -921,6 +1117,10 @@ export function AgendaScheduler() {
         />
       )}
 
+      {columnHeaderError && (
+        <div className="rounded-lg bg-red-50 px-3 py-2 text-sm text-red-700">{columnHeaderError}</div>
+      )}
+
       {isLoading ? (
         <div className="card text-center text-slate-500">Cargando agenda...</div>
       ) : (
@@ -947,6 +1147,7 @@ export function AgendaScheduler() {
                 onSlotPress={handleSlotPress}
                 onColumnPointerDown={handleColumnPointerDown}
                 onColumnContextMenu={handleColumnContextMenu}
+                onColumnHeaderContextMenu={handleColumnHeaderContextMenu}
               />
             )}
 
@@ -1160,6 +1361,37 @@ export function AgendaScheduler() {
           y={contextMenu.y}
           items={contextMenu.items}
           onClose={closeContextMenu}
+        />
+      )}
+
+      {columnHeaderMenu && (
+        <AgendaContextMenu
+          x={columnHeaderMenu.x}
+          y={columnHeaderMenu.y}
+          items={columnHeaderMenuItems}
+          onClose={closeColumnHeaderMenu}
+        />
+      )}
+
+      {chairNameEditor?.mode === 'rename' && (
+        <ChairNameDialog
+          title="Editar nombre"
+          description={`Nombre visible de «${chairNameEditor.column.name}» en la agenda.`}
+          initialValue={chairNameEditor.column.name}
+          confirmLabel="Guardar"
+          onClose={() => setChairNameEditor(null)}
+          onConfirm={(name) => handleRenameChair(chairNameEditor.column, name)}
+        />
+      )}
+
+      {chairNameEditor?.mode === 'add' && (
+        <ChairNameDialog
+          title="Agregar silla"
+          description="La silla nueva queda al final de la agenda."
+          initialValue=""
+          confirmLabel="Agregar"
+          onClose={() => setChairNameEditor(null)}
+          onConfirm={handleAddChair}
         />
       )}
     </div>

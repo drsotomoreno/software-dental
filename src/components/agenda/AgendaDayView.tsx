@@ -20,6 +20,7 @@ interface AgendaDayViewProps {
   onSlotPress?: (event: MouseEvent<HTMLButtonElement>, selection: SlotSelection) => void
   onColumnPointerDown?: (event: PointerEvent<HTMLElement>) => void
   onColumnContextMenu?: (event: MouseEvent<HTMLDivElement>) => void
+  onColumnHeaderContextMenu?: (event: MouseEvent<HTMLDivElement>, column: ScheduleColumn) => void
 }
 
 /** Vista diaria — scheduler por sillas/consultorios. */
@@ -38,6 +39,7 @@ export function AgendaDayView({
   onSlotPress,
   onColumnPointerDown,
   onColumnContextMenu,
+  onColumnHeaderContextMenu,
 }: AgendaDayViewProps) {
   const dayAppointments = useMemo(
     () => appointments.filter((apt) => apt.startTime.startsWith(date)),
@@ -66,6 +68,7 @@ export function AgendaDayView({
         onSlotPress={onSlotPress}
         onColumnPointerDown={onColumnPointerDown}
         onColumnContextMenu={onColumnContextMenu}
+        onColumnHeaderContextMenu={onColumnHeaderContextMenu}
       />
     </div>
   )
