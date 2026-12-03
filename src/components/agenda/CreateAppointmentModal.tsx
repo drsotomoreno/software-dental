@@ -206,7 +206,7 @@ export function CreateAppointmentModal({
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4">
       <div className="w-full max-w-md rounded-xl bg-white p-6 shadow-xl">
         <h3 className="mb-4 text-lg font-semibold text-slate-900">
-          {editingAppointment ? 'Reasignar cita' : 'Nueva cita'}
+          {editingAppointment ? 'Editar cita' : 'Nueva cita'}
         </h3>
 
         <form onSubmit={handleSubmit} noValidate className="space-y-4">

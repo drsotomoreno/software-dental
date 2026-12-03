@@ -1168,7 +1168,7 @@ export function AgendaScheduler() {
                 appointments={appointments}
                 blocks={blocks}
                 blockMode={blockMode}
-                onAppointmentClick={setSelectedAppointment}
+                onAppointmentClick={openRescheduleModal}
                 onAppointmentContextMenu={handleAppointmentContextMenu}
                 onSlotContextMenu={handleSlotContextMenu}
                 onBlockClick={setSelectedBlock}
@@ -1193,7 +1193,7 @@ export function AgendaScheduler() {
                   appointments={appointments}
                   blocks={blocks}
                   blockMode={blockMode}
-                  onAppointmentClick={setSelectedAppointment}
+                  onAppointmentClick={openRescheduleModal}
                   onAppointmentContextMenu={handleAppointmentContextMenu}
                   onSlotContextMenu={handleSlotContextMenu}
                   onBlockClick={setSelectedBlock}
@@ -1220,7 +1220,7 @@ export function AgendaScheduler() {
                   blockMode={blockMode}
                   onDayClick={handleDayFromMonth}
                   onBlockDay={openBlockDayModal}
-                  onAppointmentClick={setSelectedAppointment}
+                  onAppointmentClick={openRescheduleModal}
                   onAppointmentContextMenu={handleAppointmentContextMenu}
                   onSlotContextMenu={handleSlotContextMenu}
                   onBlockClick={setSelectedBlock}
@@ -1238,7 +1238,7 @@ export function AgendaScheduler() {
               onDelete={handleDeleteAppointment}
               onReschedule={handleRescheduleAppointment}
               onContextMenu={handleAppointmentContextMenu}
-              onAppointmentClick={setSelectedAppointment}
+              onAppointmentClick={openRescheduleModal}
             />
           </div>
         </AgendaPeriodNavigationFrame>
