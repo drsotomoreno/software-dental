@@ -3,89 +3,31 @@ import type { MouseEvent } from 'react'
 import {
   addDays,
   endOfMonth,
-  endOfWeek,
   format,
-  isSameMonth,
   isValid,
   parseISO,
   startOfMonth,
-  startOfWeek,
 } from 'date-fns'
 import { es } from 'date-fns/locale'
 import type { Appointment, ScheduleColumn } from '@/types/appointment'
 import type { ScheduleBlock } from '@/types/scheduleBlock'
-import { getAppointmentDisplayClasses, getProcedureLabel } from '@/constants/procedures'
-import { isDayFullyBlocked, countDayBlocks } from '@/utils/scheduleBlocks'
+import {
+  generateTimeSlots,
+  getAppointmentDisplayClasses,
+  getAppointmentPosition,
+  getProcedureLabel,
+  isLunchHourSlot,
+  SCHEDULER_END_HOUR,
+  SCHEDULER_SLOT_MINUTES,
+  SCHEDULER_START_HOUR,
+} from '@/constants/procedures'
+import { getBlockSegmentsForColumn, isDayFullyBlocked } from '@/utils/scheduleBlocks'
 import {
   buildColumnIndexMap,
   getChairAbbreviation,
   getChairDisplayStyle,
 } from '@/utils/scheduleColumnStyles'
 import { usePatientPrecautionAlert } from '@/hooks/usePatientPrecautionAlert'
-
-interface MonthAppointmentEntryProps {
-  apt: Appointment
-  columnName: string
-  chairAbbrev: string
-  chairStyle: ReturnType<typeof getChairDisplayStyle>
-  label: string
-  time: string
-  isNoShow: boolean
-  classes: ReturnType<typeof getAppointmentDisplayClasses>
-  onAppointmentClick?: (appointment: Appointment) => void
-  onAppointmentContextMenu?: (event: MouseEvent, appointment: Appointment) => void
-}
-
-function MonthAppointmentEntry({
-  apt,
-  columnName,
-  chairAbbrev,
-  chairStyle,
-  label,
-  time,
-  isNoShow,
-  classes,
-  onAppointmentClick,
-  onAppointmentContextMenu,
-}: MonthAppointmentEntryProps) {
-  const precautionAlert = usePatientPrecautionAlert(apt.patientId)
-  const hasPrecaution = precautionAlert?.active ?? false
-
-  return (
-    <button
-      type="button"
-      onClick={(e) => {
-        e.stopPropagation()
-        onAppointmentClick?.(apt)
-      }}
-      onContextMenu={(e) => {
-        e.preventDefault()
-        e.stopPropagation()
-        onAppointmentContextMenu?.(e, apt)
-      }}
-      className={`flex w-full items-center gap-1 truncate rounded px-1 py-0.5 text-left text-[10px] font-medium ring-1 ${chairStyle.ring} ${
-        hasPrecaution ? 'ring-red-600' : ''
-      } ${
-        isNoShow
-          ? `${classes.bg100} ${classes.text700} line-through`
-          : `${classes.bg100} ${classes.text700}`
-      }`}
-      title={`${columnName} — ${apt.patientName} — ${label} (${time})${
-        hasPrecaution ? ' — Precaución clínica' : ''
-      }`}
-    >
-      <span
-        className={`shrink-0 rounded px-1 text-[9px] font-bold uppercase ${chairStyle.bg100} ${chairStyle.text700}`}
-      >
-        {chairAbbrev}
-      </span>
-      {hasPrecaution && <span className="shrink-0 text-red-700">!</span>}
-      <span className="truncate">
-        <span className="font-semibold">{time}</span> {apt.patientName}
-      </span>
-    </button>
-  )
-}
 
 interface AgendaMonthViewProps {
   referenceDate: string
@@ -98,29 +40,86 @@ interface AgendaMonthViewProps {
   onDayContextMenu?: (event: MouseEvent, date: string) => void
 }
 
-const WEEKDAY_HEADERS = ['Lun', 'Mar', 'Mié', 'Jue', 'Vie', 'Sáb', 'Dom']
-const MAX_VISIBLE_APPOINTMENTS = 4
+const SLOT_HEIGHT_PX = 28
+const DAY_COLUMN_MIN_WIDTH_PX = 88
+const totalSlots =
+  ((SCHEDULER_END_HOUR - SCHEDULER_START_HOUR) * 60) / SCHEDULER_SLOT_MINUTES
+const timelineHeight = totalSlots * SLOT_HEIGHT_PX
 
-function buildMonthGrid(referenceDate: string): { date: string; inMonth: boolean }[] {
+function buildMonthDays(referenceDate: string): string[] {
   const anchor = parseISO(`${referenceDate}T12:00:00`)
   const monthStart = startOfMonth(anchor)
   const monthEnd = endOfMonth(anchor)
-  const gridStart = startOfWeek(monthStart, { weekStartsOn: 1 })
-  const gridEnd = endOfWeek(monthEnd, { weekStartsOn: 1 })
-
-  const cells: { date: string; inMonth: boolean }[] = []
-  let cursor = gridStart
-  while (cursor <= gridEnd) {
-    cells.push({
-      date: format(cursor, 'yyyy-MM-dd'),
-      inMonth: isSameMonth(cursor, anchor),
-    })
+  const days: string[] = []
+  let cursor = monthStart
+  while (cursor <= monthEnd) {
+    days.push(format(cursor, 'yyyy-MM-dd'))
     cursor = addDays(cursor, 1)
   }
-  return cells
+  return days
 }
 
-/** Vista mensual — cuadrícula tradicional con citas diferenciadas por silla. */
+interface MonthGridAppointmentProps {
+  appointment: Appointment
+  columnName: string
+  chairAbbrev: string
+  onAppointmentClick?: (appointment: Appointment) => void
+  onAppointmentContextMenu?: (event: MouseEvent, appointment: Appointment) => void
+}
+
+function MonthGridAppointment({
+  appointment,
+  columnName,
+  chairAbbrev,
+  onAppointmentClick,
+  onAppointmentContextMenu,
+}: MonthGridAppointmentProps) {
+  const precautionAlert = usePatientPrecautionAlert(appointment.patientId)
+  const hasPrecaution = precautionAlert?.active ?? false
+  const isNoShow = appointment.status === 'no_asistio'
+  const classes = getAppointmentDisplayClasses(appointment)
+  const label = isNoShow ? 'Inasistencia' : getProcedureLabel(appointment.procedureType)
+  const parsedStart = parseISO(String(appointment.startTime || ''))
+  const time = isValid(parsedStart)
+    ? format(parsedStart, 'HH:mm')
+    : String(appointment.startTime || '').slice(11, 16) || '—'
+  const position = getAppointmentPosition(appointment.startTime, appointment.endTime)
+
+  return (
+    <button
+      type="button"
+      onClick={(event) => {
+        event.stopPropagation()
+        onAppointmentClick?.(appointment)
+      }}
+      onContextMenu={(event) => {
+        event.preventDefault()
+        event.stopPropagation()
+        onAppointmentContextMenu?.(event, appointment)
+      }}
+      className={`absolute inset-x-0.5 z-10 overflow-hidden rounded px-1 py-0.5 text-left text-[10px] font-medium shadow-sm ring-1 ring-black/5 ${
+        hasPrecaution ? 'ring-2 ring-red-600' : ''
+      } ${isNoShow ? 'line-through opacity-80' : ''} ${classes.bg100} ${classes.text700}`}
+      style={{ top: position.top, height: position.height }}
+      title={`${columnName} — ${appointment.patientName} — ${label} (${time})${
+        hasPrecaution ? ' — Precaución clínica' : ''
+      }`}
+    >
+      <span className="block truncate leading-tight">
+        <span className="font-bold uppercase">{chairAbbrev}</span>{' '}
+        {appointment.patientName}
+      </span>
+      <span className="block truncate text-[9px] opacity-80">{time}</span>
+    </button>
+  )
+}
+
+/**
+ * Vista mensual — grilla tipo hoja (horas × días).
+ * Cada día muestra todas las sillas/consultorios del usuario, en paralelo;
+ * los bloques usan la duración real de la cita y los colores ya definidos.
+ * Reversible: este archivo es el único cambio de presentación mensual.
+ */
 export function AgendaMonthView({
   referenceDate,
   columns,
@@ -131,54 +130,43 @@ export function AgendaMonthView({
   onAppointmentContextMenu,
   onDayContextMenu,
 }: AgendaMonthViewProps) {
-  const cells = useMemo(() => buildMonthGrid(referenceDate), [referenceDate])
-
+  const timeSlots = useMemo(() => generateTimeSlots(), [])
+  const monthDays = useMemo(() => buildMonthDays(referenceDate), [referenceDate])
   const columnIndexMap = useMemo(() => buildColumnIndexMap(columns), [columns])
-
-  const columnNameMap = useMemo(() => {
-    const map = new Map<string, string>()
-    for (const column of columns) {
-      map.set(column.id, column.name)
-    }
-    return map
-  }, [columns])
-
-  const appointmentsByDay = useMemo(() => {
-    const map = new Map<string, Appointment[]>()
-    for (const apt of appointments) {
-      const day = apt.startTime.slice(0, 10)
-      const list = map.get(day) ?? []
-      list.push(apt)
-      map.set(day, list)
-    }
-    for (const [, list] of map) {
-      list.sort((a, b) => {
-        const byTime = a.startTime.localeCompare(b.startTime)
-        if (byTime !== 0) return byTime
-        const colA = columnIndexMap.get(a.columnId) ?? 999
-        const colB = columnIndexMap.get(b.columnId) ?? 999
-        return colA - colB
-      })
-    }
-    return map
-  }, [appointments, columnIndexMap])
-
   const today = format(new Date(), 'yyyy-MM-dd')
+  const chairCount = Math.max(columns.length, 1)
+
+  const appointmentsByDayAndColumn = useMemo(() => {
+    const map = new Map<string, Appointment[]>()
+    for (const day of monthDays) {
+      for (const column of columns) {
+        map.set(
+          `${day}::${column.id}`,
+          appointments.filter(
+            (apt) => apt.startTime.startsWith(day) && apt.columnId === column.id,
+          ),
+        )
+      }
+    }
+    return map
+  }, [monthDays, columns, appointments])
 
   return (
     <div
       className="agenda-view agenda-view--month card overflow-hidden p-0 agenda-scheduler-root"
       data-view="month"
+      data-month-layout="sheet-grid"
       onContextMenu={(e) => e.preventDefault()}
     >
       {columns.length > 0 && (
-        <div className="flex flex-wrap gap-2 border-b border-slate-200 bg-slate-50 px-4 py-2">
+        <div className="flex flex-wrap items-center gap-2 border-b border-slate-200 bg-slate-50 px-4 py-2">
           {columns.map((column, index) => {
             const style = getChairDisplayStyle(index)
             return (
               <span
                 key={column.id}
                 className={`inline-flex items-center gap-1.5 rounded-full px-2 py-0.5 text-[10px] font-medium ${style.bg100} ${style.text700}`}
+                title={column.name}
               >
                 <span className={`h-2 w-2 rounded-full ${style.dot500}`} />
                 {column.name}
@@ -188,115 +176,188 @@ export function AgendaMonthView({
         </div>
       )}
 
-      <div className="agenda-month-grid grid grid-cols-7 border-b border-slate-200 bg-slate-50">
-        {WEEKDAY_HEADERS.map((label) => (
+      {columns.length === 0 ? (
+        <div className="px-4 py-8 text-center text-sm text-slate-500">
+          Configure al menos una silla en la vista diaria para ver la grilla mensual.
+        </div>
+      ) : (
+        <div className="overflow-x-auto">
           <div
-            key={label}
-            className="border-r border-slate-200 px-2 py-2 text-center text-xs font-semibold uppercase text-slate-500 last:border-r-0"
+            className="grid min-w-max"
+            style={{
+              gridTemplateColumns: `52px repeat(${monthDays.length * chairCount}, minmax(${DAY_COLUMN_MIN_WIDTH_PX}px, 1fr))`,
+            }}
           >
-            {label}
-          </div>
-        ))}
-      </div>
+            <div className="sticky left-0 z-30 border-b border-r border-slate-200 bg-slate-50 p-2" />
 
-      <div className="agenda-month-grid grid grid-cols-7">
-        {cells.map(({ date, inMonth }) => {
-          const dayAppointments = appointmentsByDay.get(date) ?? []
-          const visible = dayAppointments.slice(0, MAX_VISIBLE_APPOINTMENTS)
-          const hiddenCount = dayAppointments.length - visible.length
-          const parsed = parseISO(`${date}T12:00:00`)
-          const isToday = date === today
-          const fullyBlocked = isDayFullyBlocked(date, blocks)
-          const partialBlocks = countDayBlocks(date, blocks)
-
-          return (
-            <button
-              key={date}
-              type="button"
-              onClick={() => onDayClick(date)}
-              onContextMenu={(e) => {
-                e.preventDefault()
-                e.stopPropagation()
-                onDayContextMenu?.(e, date)
-              }}
-              className={`agenda-month-cell min-h-[110px] border-b border-r border-slate-200 p-2 text-left transition last:border-r-0 ${
-                fullyBlocked
-                  ? 'bg-black text-white hover:bg-slate-900'
-                  : inMonth
-                    ? 'bg-white hover:bg-dental-50/40'
-                    : 'bg-slate-50/80 hover:bg-dental-50/40'
-              }`}
-            >
-              <span
-                className={`inline-flex h-7 w-7 items-center justify-center rounded-full text-sm font-semibold ${
-                  fullyBlocked
-                    ? 'bg-white text-black'
-                    : isToday
-                      ? 'bg-dental-600 text-white'
-                      : inMonth
-                        ? 'text-slate-800'
-                        : 'text-slate-400'
-                }`}
-              >
-                {format(parsed, 'd')}
-              </span>
-
-              {fullyBlocked ? (
-                <p className="mt-2 text-[10px] font-semibold uppercase tracking-wide text-slate-300">
-                  Día bloqueado
-                </p>
-              ) : (
-                <>
-                  {partialBlocks > 0 && (
-                    <p className="mt-1 text-[10px] font-medium text-slate-700">
-                      ⬛ {partialBlocks} bloqueo{partialBlocks > 1 ? 's' : ''}
-                    </p>
+            {monthDays.map((day) => {
+              const parsed = parseISO(`${day}T12:00:00`)
+              const isToday = day === today
+              const dayBlocked = isDayFullyBlocked(day, blocks)
+              return (
+                <button
+                  key={`${day}-head`}
+                  type="button"
+                  onClick={() => onDayClick(day)}
+                  onContextMenu={(event) => {
+                    event.preventDefault()
+                    event.stopPropagation()
+                    onDayContextMenu?.(event, day)
+                  }}
+                  className={`border-b border-r border-slate-200 px-1 py-2 text-center transition ${
+                    dayBlocked
+                      ? 'bg-black text-white hover:bg-slate-900'
+                      : isToday
+                        ? 'bg-dental-50 hover:bg-dental-100'
+                        : 'bg-slate-50 hover:bg-dental-50/60'
+                  }`}
+                  style={{ gridColumn: `span ${chairCount}` }}
+                  title={`Abrir agenda del ${format(parsed, "d 'de' MMMM", { locale: es })}`}
+                >
+                  <p
+                    className={`text-[10px] font-medium uppercase ${
+                      dayBlocked ? 'text-slate-300' : 'text-slate-500'
+                    }`}
+                  >
+                    {format(parsed, 'EEE', { locale: es })}
+                  </p>
+                  <p
+                    className={`text-sm font-semibold ${
+                      dayBlocked
+                        ? 'text-white'
+                        : isToday
+                          ? 'text-dental-700'
+                          : 'text-slate-800'
+                    }`}
+                  >
+                    {format(parsed, 'd')}
+                  </p>
+                  {dayBlocked && (
+                    <p className="text-[9px] uppercase tracking-wide text-slate-400">Bloqueado</p>
                   )}
-                  <div className="mt-1 space-y-0.5">
-                    {visible.map((apt) => {
-                      const isNoShow = apt.status === 'no_asistio'
-                      const classes = getAppointmentDisplayClasses(apt)
-                      const label = isNoShow ? 'Inasistencia' : getProcedureLabel(apt.procedureType)
-                      const parsedStart = parseISO(String(apt.startTime || ''))
-                      const time = isValid(parsedStart)
-                        ? format(parsedStart, 'HH:mm')
-                        : String(apt.startTime || '').slice(11, 16) || '—'
-                      const columnName = columnNameMap.get(apt.columnId) ?? 'Silla'
-                      const columnIndex = columnIndexMap.get(apt.columnId) ?? 0
-                      const chairStyle = getChairDisplayStyle(columnIndex)
-                      const chairAbbrev = getChairAbbreviation(columnName)
+                </button>
+              )
+            })}
 
-                      return (
-                        <MonthAppointmentEntry
-                          key={apt.id}
-                          apt={apt}
-                          columnName={columnName}
-                          chairAbbrev={chairAbbrev}
-                          chairStyle={chairStyle}
-                          label={label}
-                          time={time}
-                          isNoShow={isNoShow}
-                          classes={classes}
+            <div className="sticky left-0 z-30 border-b border-r border-slate-200 bg-slate-50 p-1" />
+            {monthDays.map((day) =>
+              columns.map((column, columnIndex) => {
+                const style = getChairDisplayStyle(
+                  columnIndexMap.get(column.id) ?? columnIndex,
+                )
+                return (
+                  <div
+                    key={`${day}-${column.id}-label`}
+                    className={`border-b border-r border-slate-200 px-1 py-1 text-center text-[9px] font-semibold ${style.bg100} ${style.text700}`}
+                    title={column.name}
+                  >
+                    <span className="line-clamp-2 leading-tight">
+                      {getChairAbbreviation(column.name)}
+                    </span>
+                  </div>
+                )
+              }),
+            )}
+
+            <div className="sticky left-0 z-20 border-r border-slate-200 bg-white">
+              {timeSlots.map((slot) => (
+                <div
+                  key={slot}
+                  className={`flex items-start justify-end border-b border-slate-100 pr-1 text-[9px] text-slate-400 ${
+                    isLunchHourSlot(slot) ? 'agenda-lunch-slot' : ''
+                  }`}
+                  style={{ height: SLOT_HEIGHT_PX }}
+                >
+                  {slot.endsWith(':00') ? slot : ''}
+                </div>
+              ))}
+            </div>
+
+            {monthDays.map((day) =>
+              columns.map((column, columnIndex) => {
+                const dayBlocked = isDayFullyBlocked(day, blocks)
+                const dayColumnAppointments =
+                  appointmentsByDayAndColumn.get(`${day}::${column.id}`) ?? []
+                const segments = getBlockSegmentsForColumn(day, column.id, blocks)
+                const chairStyle = getChairDisplayStyle(
+                  columnIndexMap.get(column.id) ?? columnIndex,
+                )
+
+                return (
+                  <div
+                    key={`${day}-${column.id}-timeline`}
+                    className={`relative border-r border-slate-200 ${
+                      dayBlocked ? 'bg-black/80' : ''
+                    }`}
+                    style={{ height: timelineHeight }}
+                    onClick={() => onDayClick(day)}
+                    onContextMenu={(event) => {
+                      event.preventDefault()
+                      event.stopPropagation()
+                      onDayContextMenu?.(event, day)
+                    }}
+                    role="presentation"
+                  >
+                    {timeSlots.map((slot, slotIndex) => (
+                      <div
+                        key={slot}
+                        className={`absolute w-full border-b border-slate-100 ${
+                          isLunchHourSlot(slot) && !dayBlocked ? 'agenda-lunch-slot' : ''
+                        }`}
+                        style={{
+                          top: `${(slotIndex / totalSlots) * 100}%`,
+                          height: `${(1 / totalSlots) * 100}%`,
+                        }}
+                      />
+                    ))}
+
+                    {!dayBlocked &&
+                      segments.map((segment) => (
+                        <div
+                          key={`${segment.block.id ?? segment.block.syncId ?? segment.top}-${segment.block.startTime ?? 'all'}`}
+                          className="pointer-events-none absolute inset-x-0 z-[5] bg-black/85"
+                          style={{ top: segment.top, height: segment.height }}
+                          title={segment.block.reason || 'Horario bloqueado'}
+                        />
+                      ))}
+
+                    {!dayBlocked &&
+                      dayColumnAppointments.map((appointment) => (
+                        <MonthGridAppointment
+                          key={String(appointment.id ?? `${appointment.startTime}-${appointment.patientName}`)}
+                          appointment={appointment}
+                          columnName={column.name}
+                          chairAbbrev={getChairAbbreviation(column.name)}
                           onAppointmentClick={onAppointmentClick}
                           onAppointmentContextMenu={onAppointmentContextMenu}
                         />
-                      )
-                    })}
-                    {hiddenCount > 0 && (
-                      <p className="text-[10px] font-medium text-dental-600">+{hiddenCount} más</p>
+                      ))}
+
+                    {dayBlocked && (
+                      <div className="pointer-events-none absolute inset-0 flex items-center justify-center">
+                        <span className="rotate-180 text-[9px] font-semibold uppercase tracking-widest text-slate-300 [writing-mode:vertical-rl]">
+                          Día bloqueado
+                        </span>
+                      </div>
                     )}
+
+                    <div
+                      className={`pointer-events-none absolute inset-x-0 top-0 h-0.5 ${chairStyle.dot500}`}
+                      aria-hidden
+                    />
                   </div>
-                </>
-              )}
-            </button>
-          )
-        })}
-      </div>
+                )
+              }),
+            )}
+          </div>
+        </div>
+      )}
 
       <p className="border-t border-slate-200 bg-slate-50 px-4 py-2 text-xs text-slate-500">
-        {format(parseISO(`${referenceDate}T12:00:00`), "MMMM yyyy", { locale: es })}
+        {format(parseISO(`${referenceDate}T12:00:00`), 'MMMM yyyy', { locale: es })}
         {' — '}
-        Haga clic en un día para ver la agenda diaria.
+        Grilla mensual (horas × días, todas las sillas). Clic en un día o casilla para abrir la
+        agenda diaria.
       </p>
     </div>
   )
