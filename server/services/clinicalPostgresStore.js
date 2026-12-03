@@ -12,6 +12,9 @@ import { splitSqlStatements } from './consultasRepository.js'
 import { computeClinicalFormHash } from '../../shared/clinicalFormHash.js'
 import { ensureEvolutionNoteIds } from '../../shared/evolutionNoteIds.js'
 import { mergeConsentRecords } from '../../shared/consentRecords.js'
+import { anamnesisHasContent } from '../../shared/clinicalRecordGuard.js'
+import { preferGeneralBudgetSections } from '../../shared/clinicalBudgetMerge.js'
+import { isTabletAnamnesis, tabletAnswersToAnamnesis } from '../../shared/kioskIntakeBridge.js'
 import { persistExtractedClinicalMedia, rehydrateClinicalMedia } from './clinicalMediaStore.js'
 
 /**
@@ -36,6 +39,35 @@ function repairEvolutionNoteIdsInForm(form) {
  * @param {Record<string, unknown>|null|undefined} form
  * @param {Record<string, unknown>|null|undefined} previousForm
  */
+/**
+ * Un push de ficha vacía (shell de hidratación) no puede borrar la anamnesis
+ * ni el presupuesto que ya estaban en RDS. Las respuestas sí/no de la tableta
+ * se traducen a la anamnesis clínica si la copia nueva viene en blanco.
+ */
+function keepRicherClinicalForm(previousForm, form) {
+  if (!form || typeof form !== 'object') return form
+  if (!previousForm || typeof previousForm !== 'object') return form
+  let next = form
+  let changed = false
+  if (anamnesisHasContent(previousForm.anamnesis) && !anamnesisHasContent(form.anamnesis)) {
+    next = { ...next, anamnesis: previousForm.anamnesis }
+    changed = true
+  } else if (isTabletAnamnesis(previousForm.anamnesis) && !anamnesisHasContent(form.anamnesis)) {
+    next = { ...next, anamnesis: tabletAnswersToAnamnesis(form.anamnesis, previousForm.anamnesis) }
+    changed = true
+  }
+  const prevItems = Array.isArray(previousForm.budgetItems) ? previousForm.budgetItems : []
+  const nextItems = Array.isArray(next.budgetItems) ? next.budgetItems : []
+  const prevHasBudget = prevItems.some((item) => String(item?.procedure || '').trim())
+  const nextHasBudget = nextItems.some((item) => String(item?.procedure || '').trim())
+  if (prevHasBudget && !nextHasBudget) {
+    const budget = preferGeneralBudgetSections(previousForm, next)
+    next = { ...next, budgetItems: budget.budgetItems, budget: budget.budget }
+    changed = true
+  }
+  return changed ? next : form
+}
+
 function mergeInformedConsentsInForm(form, previousForm) {
   if (!form || typeof form !== 'object') return form
   const existing = Array.isArray(previousForm?.informedConsents)
@@ -71,8 +103,14 @@ function mergeChartConsentRecords(chart, previousChart) {
       let payloadChanged = false
       const prevClinical = prevPayload.clinicalDraft
       const prevValuation = prevPayload.valuationDraft
-      const clinicalDraft = mergeInformedConsentsInForm(payload.clinicalDraft, prevClinical)
-      const valuationDraft = mergeInformedConsentsInForm(payload.valuationDraft, prevValuation)
+      const clinicalDraft = keepRicherClinicalForm(
+        prevClinical,
+        mergeInformedConsentsInForm(payload.clinicalDraft, prevClinical),
+      )
+      const valuationDraft = keepRicherClinicalForm(
+        prevValuation,
+        mergeInformedConsentsInForm(payload.valuationDraft, prevValuation),
+      )
       const topLevel = mergeInformedConsentsInForm(payload, prevPayload)
       if (clinicalDraft !== payload.clinicalDraft) {
         payload.clinicalDraft = clinicalDraft

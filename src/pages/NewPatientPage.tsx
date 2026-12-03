@@ -17,7 +17,8 @@ import {
   buildValuationConsentMetadata,
   recordValuationConsentAudit,
 } from '@/utils/valuationConsent'
-import { savePatientValuationDraft } from '@/utils/patientClinicalDraft'
+import { savePatientClinicalDraft, savePatientValuationDraft } from '@/utils/patientClinicalDraft'
+import { mergeKioskIntakeIntoClinicalForm } from '../../shared/kioskIntakeBridge.js'
 import { reassignPendingRdaToPatient } from '@/services/rdaExternalHistoryService'
 import { getStoredApiAuth } from '@/services/apiAuthService'
 import { accessTier } from '@/utils/subscriptionAccess'
@@ -118,9 +119,40 @@ export function NewPatientPage() {
     }
 
     const existing = await db.patients.where('documentNumber').equals(form.documentNumber).first()
-    if (existing) {
-      setError('Ya existe un paciente con este número de documento.')
-      return null
+    if (existing?.id != null) {
+      const resolvedConsent = resolveConsentMetadata()
+      const routeId = String(existing.syncId || existing.id)
+      const draft = mergeKioskIntakeIntoClinicalForm(
+        existing as { anamnesis?: unknown },
+        {
+          ...ensureClinicalData(),
+          valuationConsent: resolvedConsent ?? existing.valuationConsent ?? null,
+        },
+      )
+      await db.patients.update(existing.id, {
+        ...form,
+        phone: toStoredInternationalPhone(form.phone),
+        companionPhone: form.companionPhone?.trim()
+          ? toStoredInternationalPhone(form.companionPhone)
+          : form.companionPhone,
+        kioskIntakeSignature: form.kioskIntakeSignature ?? existing.kioskIntakeSignature,
+        ...(withHistory
+          ? { phase: 'TRATAMIENTO_ACEPTADO' as const, valuationOnly: false }
+          : {}),
+        valuationConsent: resolvedConsent ?? existing.valuationConsent,
+        updatedAt: new Date().toISOString(),
+      })
+      if (withHistory) {
+        await savePatientClinicalDraft(routeId, draft, odontogram)
+        navigate(`/pacientes/${encodeURIComponent(routeId)}`, {
+          state: { draftClinicalData: draft, resetHistoryView: true },
+        })
+      } else {
+        await savePatientValuationDraft(routeId, draft)
+        showToast('La valoración quedó unida al paciente que ya estaba registrado.')
+        navigate('/pacientes-valorados')
+      }
+      return routeId
     }
 
     const resolvedConsent = resolveConsentMetadata()

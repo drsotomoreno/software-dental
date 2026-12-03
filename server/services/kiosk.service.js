@@ -6,6 +6,7 @@ import { withPgClient } from './durableStore.js'
 import { splitSqlStatements } from './consultasRepository.js'
 import { pushClinicSnapshot } from './clinicalSyncStore.js'
 import { isCanonicalUuid, normalizeBirthDate } from '../../shared/patientIdentity.js'
+import { buildKioskIntakeSignature } from '../../shared/kioskIntakeBridge.js'
 
 const MIGRATION_FILE = join(
   dirname(fileURLToPath(import.meta.url)),
@@ -45,9 +46,15 @@ function buildPatientPayload({
   kioskOriginId,
   datosBasicos,
   anamnesis,
+  signatureBase64,
   now,
 }) {
   const birthDate = normalizeBirthDate(datosBasicos.birthDate)
+  const kioskIntakeSignature = buildKioskIntakeSignature({
+    signature: signatureBase64,
+    datos: datosBasicos,
+    signedAt: now,
+  })
   return {
     syncId,
     kioskOriginId,
@@ -67,6 +74,7 @@ function buildPatientPayload({
     source: 'kiosk',
     kioskIntake: true,
     anamnesis: anamnesis || {},
+    ...(kioskIntakeSignature ? { kioskIntakeSignature } : {}),
   }
 }
 
@@ -176,6 +184,7 @@ export async function saveKioskIntake({ clinicId, datosBasicos, anamnesis, signa
     kioskOriginId,
     datosBasicos: { ...datosBasicos, birthDate },
     anamnesis: anamnesisJson,
+    signatureBase64,
     now,
   })
 

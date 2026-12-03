@@ -7,6 +7,7 @@ import { splitSqlStatements } from './consultasRepository.js'
 import { saveKioskIntake } from './kiosk.service.js'
 import { offloadSignaturesInPayload } from './signatureDriveService.js'
 import { isSignatureDriveRef } from '../../shared/signatureDriveRef.js'
+import { isPlaceholderPatientKey } from '../../shared/kioskIntakeBridge.js'
 
 const MIGRATION_FILE = join(
   dirname(fileURLToPath(import.meta.url)),
@@ -172,13 +173,18 @@ export async function saveKioskSignature({
   }
 
   const id = randomUUID()
+  const linkedSyncId = intakeResult?.syncId || null
+  // documentId se conserva: la pantalla que espera la tableta escucha `identificacion:nuevo-paciente`.
+  // patientId placeholder no es la ficha; se ata al syncId real creado en el intake.
+  const storedDocumentId = documentId ? String(documentId) : linkedSyncId
+  const storedPatientId = isPlaceholderPatientKey(patientId) ? linkedSyncId : patientId ? String(patientId) : linkedSyncId
   const row = await withPgClient(async (client) => {
     const { rows } = await client.query(SQL_INSERT, [
       id,
       canonicalClinicId,
       type,
-      documentId ? String(documentId) : intakeResult?.syncId || null,
-      patientId ? String(patientId) : intakeResult?.syncId || null,
+      storedDocumentId,
+      storedPatientId,
       title ? String(title).slice(0, 500) : null,
       contentText ? String(contentText).slice(0, 200_000) : null,
       storedSignature,

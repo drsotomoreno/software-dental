@@ -112,6 +112,7 @@ import {
   readEmergencyClinicalDraft,
 } from '@/utils/clinicalEmergencyDraft'
 import { clinicalDocumentRichness, clinicalFormHasContent } from '../../shared/clinicalRecordGuard.js'
+import { mergeKioskIntakeIntoClinicalForm } from '../../shared/kioskIntakeBridge.js'
 import { shouldAdoptIncomingValuation } from '../../shared/patientIdentity.js'
 import { computeClinicalFormHash } from '../../shared/clinicalFormHash.js'
 import { preferGeneralBudgetSections } from '../../shared/clinicalBudgetMerge.js'
@@ -1051,6 +1052,8 @@ export function PatientDetailPage() {
               }
               loadedDraft = clinicalFormHasContent(living)
             }
+            base = mergeKioskIntakeIntoClinicalForm(currentPatient, base)
+            if (!loadedDraft && clinicalFormHasContent(base)) loadedDraft = true
             if (draft?.evolutionNotes?.length) {
               const existingIds = new Set((base.evolutionNotes ?? []).map((note) => note.id))
               const pendingNotes = draft.evolutionNotes.filter((note) => !existingIds.has(note.id))
@@ -1231,13 +1234,14 @@ export function PatientDetailPage() {
           if (living && clinicalFormHasContent(living)) {
             valuationDraftRecoveryRef.current = `ok:${requestId}`
             setClinicalData((prev) => {
-              if (prev && !shouldAdoptIncomingValuation(prev, living, false)) return prev
+              const recovered = mergeKioskIntakeIntoClinicalForm(patientRef.current, living)
+              if (prev && !shouldAdoptIncomingValuation(prev, recovered, false)) return prev
               return {
-                ...living,
-                diagnosticChart: normalizeClinicalDiagnosticChart(living.diagnosticChart),
-                specializedAnnexes: normalizeSpecializedAnnexes(living.specializedAnnexes),
+                ...recovered,
+                diagnosticChart: normalizeClinicalDiagnosticChart(recovered.diagnosticChart),
+                specializedAnnexes: normalizeSpecializedAnnexes(recovered.specializedAnnexes),
                 valuationConsent:
-                  living.valuationConsent ?? patientRef.current?.valuationConsent ?? null,
+                  recovered.valuationConsent ?? patientRef.current?.valuationConsent ?? null,
               }
             })
             setMessage('Valoración cargada desde el servidor.')
@@ -1496,6 +1500,9 @@ export function PatientDetailPage() {
     setSaving(true)
     try {
       await persistValuationDraft()
+      if (clinicalData) {
+        await savePatientClinicalDraft(id, { ...clinicalData, valuationConsent: consentMetadata ?? clinicalData.valuationConsent ?? null }, odontogram)
+      }
 
       if (consentMetadata) {
         await recordValuationConsentAudit({

@@ -4,6 +4,7 @@ import type { DocumentType, KioskIntakeSignature, PatientFormData } from '@/type
 import type { Anamnesis } from '@/types/anamnesis'
 import { esMenorDeEdad } from '@/utils/patientMinorAge'
 import { normalizeBirthDate, splitFullName } from '../../../shared/patientIdentity.js'
+import { tabletAnswersToAnamnesis } from '../../../shared/kioskIntakeBridge.js'
 import {
   emitKioskTriggerAction,
   getClinicKioskSocket,
@@ -41,26 +42,7 @@ function asRecord(value: unknown): Record<string, unknown> | null {
 }
 
 export function applyTabletAnamnesis(current: Anamnesis, answers: TabletAnamnesisAnswers): Anamnesis {
-  const diseases = new Set(current.systemicDiseases)
-  if (answers.hasHypertension) diseases.add('Hipertensión arterial')
-  if (answers.hasDiabetes) diseases.add('Diabetes mellitus')
-  const medications = new Set(current.criticalMedications)
-  if (answers.takesAnticoagulants) {
-    medications.add('Anticoagulantes o antiagregantes plaquetarios')
-  }
-  return {
-    ...current,
-    allergies: answers.allergicToMedication
-      ? {
-          ...current.allergies,
-          medications: current.allergies.medications.trim() || 'Reportada en tableta',
-        }
-      : current.allergies,
-    allergiesNoReporta: answers.allergicToMedication ? false : current.allergiesNoReporta,
-    systemicDiseases: [...diseases],
-    systemicDiseasesNoReporta: diseases.size > 0 ? false : current.systemicDiseasesNoReporta,
-    criticalMedications: [...medications],
-  }
+  return tabletAnswersToAnamnesis(current, answers) as Anamnesis
 }
 
 /**
