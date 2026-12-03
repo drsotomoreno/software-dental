@@ -51,7 +51,11 @@ export function useScheduleColumns() {
     await pushAgendaBestEffort()
   }
 
-  const deleteColumn = async (id: string, options: { force?: boolean } = {}) => {
+  /**
+   * Solo las citas activas bloquean el borrado de una silla.
+   * Los bloqueos de horario de esa silla se eliminan junto con ella.
+   */
+  const deleteColumn = async (id: string) => {
     const clinicId = getCurrentClinicId()
     if (!clinicId) throw new Error('Inicie sesión para gestionar sillas.')
 
@@ -59,35 +63,19 @@ export function useScheduleColumns() {
       .where('columnId')
       .equals(id)
       .filter((apt) => !apt.deletedAt)
-      .toArray()
+      .count()
+    if (appointmentsInColumn > 0) {
+      throw new Error('No se puede eliminar una silla con citas programadas.')
+    }
+
     const blocksInColumn = await db.scheduleBlocks
       .where('columnId')
       .equals(id)
       .filter((block) => !block.deletedAt)
       .toArray()
 
-    if (!options.force && (appointmentsInColumn.length > 0 || blocksInColumn.length > 0)) {
-      const parts = [
-        appointmentsInColumn.length > 0 ? `${appointmentsInColumn.length} cita(s)` : '',
-        blocksInColumn.length > 0 ? `${blocksInColumn.length} bloqueo(s)` : '',
-      ].filter(Boolean)
-      throw new Error(
-        `No se puede eliminar una silla con ${parts.join(' y ')} en la base local (pueden estar en otras fechas).`,
-      )
-    }
-
     const now = new Date().toISOString()
-    await db.transaction('rw', db.appointments, db.scheduleBlocks, db.scheduleColumns, async () => {
-      for (const appointment of appointmentsInColumn) {
-        if (appointment.id == null) continue
-        await db.appointments.update(appointment.id, {
-          deletedAt: now,
-          updatedAt: now,
-          clinicId,
-          pendingSync: true,
-          explicitDelete: true,
-        })
-      }
+    await db.transaction('rw', db.scheduleBlocks, db.scheduleColumns, async () => {
       for (const block of blocksInColumn) {
         if (block.id == null) continue
         await db.scheduleBlocks.update(block.id, {

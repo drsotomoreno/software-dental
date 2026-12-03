@@ -555,24 +555,22 @@ export function AgendaScheduler() {
         .where('columnId')
         .equals(column.id)
         .filter((appointment) => !appointment.deletedAt)
-        .toArray()
+        .count()
+      if (appointmentsInColumn > 0) {
+        setColumnHeaderError('No se puede eliminar una silla con citas programadas.')
+        return
+      }
+
       const blocksInColumn = await db.scheduleBlocks
         .where('columnId')
         .equals(column.id)
         .filter((block) => !block.deletedAt)
-        .toArray()
-
-      if (appointmentsInColumn.length > 0 || blocksInColumn.length > 0) {
-        const confirmed = window.confirm(
-          `«${column.name}» tiene ${appointmentsInColumn.length} cita(s) y ${blocksInColumn.length} bloqueo(s) en la base local. Pueden estar en otras fechas o no verse en la grilla de hoy. Se eliminarán junto con la silla. ¿Continuar?`,
-        )
-        if (!confirmed) return
-        await ensureScheduleColumnPersisted(column as ScheduleColumn)
-        await deleteColumn(column.id, { force: true })
-        return
-      }
-
-      const confirmed = window.confirm(`¿Eliminar la silla «${column.name}»?`)
+        .count()
+      const confirmed = window.confirm(
+        blocksInColumn > 0
+          ? `¿Eliminar la silla «${column.name}»? También se quitarán ${blocksInColumn} bloqueo(s) de horario de esa silla.`
+          : `¿Eliminar la silla «${column.name}»?`,
+      )
       if (!confirmed) return
       await ensureScheduleColumnPersisted(column as ScheduleColumn)
       await deleteColumn(column.id)

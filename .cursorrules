@@ -105,6 +105,18 @@ válido un documento de este tipo si falta alguna de las dos firmas.
 
 ---
 
+## AGENDA — BORRADO DE SILLAS / CONSULTORIOS
+
+- La **única** razón para impedir eliminar una columna (`scheduleColumns`) es
+  que existan **citas activas** (`appointments` sin `deletedAt`) con ese
+  `columnId` (cualquier fecha, no solo el día visible).
+- Los **bloqueos de horario** (`scheduleBlocks`) **no** bloquean el borrado.
+  Al eliminar la silla se deben tumbar (soft-delete con `explicitDelete`) los
+  bloqueos de esa silla para que el heal no la recree como «Silla recuperada».
+- No forzar el borrado de citas al eliminar una silla: si hay citas, rechazar.
+
+---
+
 ## CONSTITUCIÓN SERVER-FIRST ACID (EMR v2)
 
 Gobernanza arquitectónica inviolable para cualquier IA o desarrollador. Complementa
