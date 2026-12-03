@@ -277,7 +277,6 @@ export function AgendaWeekView({
                         <div className={selectionMode ? 'pointer-events-none h-full' : 'pointer-events-auto h-full'}>
                           <SchedulerAppointmentCard
                             appointment={apt}
-                            columnName={column.name}
                             chairStyle={chairStyle}
                             compact
                             onClick={onAppointmentClick}

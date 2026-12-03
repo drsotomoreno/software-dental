@@ -352,7 +352,6 @@ export function AgendaMonthView({
                           >
                             <SchedulerAppointmentCard
                               appointment={apt}
-                              columnName={column.name}
                               chairStyle={chairStyle}
                               compact
                               onClick={onAppointmentClick}

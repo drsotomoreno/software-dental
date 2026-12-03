@@ -5,12 +5,12 @@ import {
   getProcedureLabel,
 } from '@/constants/procedures'
 import { usePatientPrecautionAlert } from '@/hooks/usePatientPrecautionAlert'
-import { getChairAbbreviation, getChairDisplayStyle } from '@/utils/scheduleColumnStyles'
+import { getChairDisplayStyle } from '@/utils/scheduleColumnStyles'
 import { format, isValid, parseISO } from 'date-fns'
 
 interface SchedulerAppointmentCardProps {
   appointment: Appointment
-  columnName?: string
+  /** Aro de color por silla (sin texto; la columna del grid ya identifica la silla). */
   chairStyle?: ReturnType<typeof getChairDisplayStyle>
   compact?: boolean
   onClick?: (appointment: Appointment) => void
@@ -19,7 +19,6 @@ interface SchedulerAppointmentCardProps {
 
 export function SchedulerAppointmentCard({
   appointment,
-  columnName,
   chairStyle,
   compact = false,
   onClick,
@@ -32,7 +31,6 @@ export function SchedulerAppointmentCard({
   const endDate = parseISO(String(appointment.endTime || ''))
   const start = isValid(startDate) ? format(startDate, 'HH:mm') : String(appointment.startTime || '').slice(11, 16) || '—'
   const end = isValid(endDate) ? format(endDate, 'HH:mm') : String(appointment.endTime || '').slice(11, 16) || '—'
-  const chairAbbrev = columnName ? getChairAbbreviation(columnName) : null
   const precautionAlert = usePatientPrecautionAlert(appointment.patientId)
   const hasPrecaution = precautionAlert?.active ?? false
 
@@ -53,15 +51,6 @@ export function SchedulerAppointmentCard({
           title="Precaución clínica"
         >
           !
-        </div>
-      )}
-      {chairStyle && columnName && (
-        <div
-          className={`flex items-center gap-1 px-1.5 py-0.5 text-[9px] font-semibold uppercase tracking-wide ${chairStyle.bg100} ${chairStyle.text700}`}
-          title={columnName}
-        >
-          <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${chairStyle.dot500}`} />
-          <span className="truncate">{compact ? chairAbbrev : columnName}</span>
         </div>
       )}
       <button
