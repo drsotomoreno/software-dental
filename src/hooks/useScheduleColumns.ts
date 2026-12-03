@@ -51,26 +51,88 @@ export function useScheduleColumns() {
     await pushAgendaBestEffort()
   }
 
-  const deleteColumn = async (id: string) => {
+  const deleteColumn = async (id: string, options: { force?: boolean } = {}) => {
     const clinicId = getCurrentClinicId()
     if (!clinicId) throw new Error('Inicie sesión para gestionar sillas.')
+
     const appointmentsInColumn = await db.appointments
       .where('columnId')
       .equals(id)
       .filter((apt) => !apt.deletedAt)
-      .count()
-    if (appointmentsInColumn > 0) {
-      throw new Error('No se puede eliminar una silla con citas programadas.')
+      .toArray()
+    const blocksInColumn = await db.scheduleBlocks
+      .where('columnId')
+      .equals(id)
+      .filter((block) => !block.deletedAt)
+      .toArray()
+
+    if (!options.force && (appointmentsInColumn.length > 0 || blocksInColumn.length > 0)) {
+      const parts = [
+        appointmentsInColumn.length > 0 ? `${appointmentsInColumn.length} cita(s)` : '',
+        blocksInColumn.length > 0 ? `${blocksInColumn.length} bloqueo(s)` : '',
+      ].filter(Boolean)
+      throw new Error(
+        `No se puede eliminar una silla con ${parts.join(' y ')} en la base local (pueden estar en otras fechas).`,
+      )
     }
+
     const now = new Date().toISOString()
-    await db.scheduleColumns.update(id, {
-      deletedAt: now,
-      updatedAt: now,
-      clinicId,
-      pendingSync: true,
-      explicitDelete: true,
-      syncId: id,
+    await db.transaction('rw', db.appointments, db.scheduleBlocks, db.scheduleColumns, async () => {
+      for (const appointment of appointmentsInColumn) {
+        if (appointment.id == null) continue
+        await db.appointments.update(appointment.id, {
+          deletedAt: now,
+          updatedAt: now,
+          clinicId,
+          pendingSync: true,
+          explicitDelete: true,
+        })
+      }
+      for (const block of blocksInColumn) {
+        if (block.id == null) continue
+        await db.scheduleBlocks.update(block.id, {
+          deletedAt: now,
+          updatedAt: now,
+          clinicId,
+          pendingSync: true,
+          explicitDelete: true,
+          syncId: block.syncId || generateId(),
+        })
+      }
+
+      const existing = await db.scheduleColumns.get(id)
+      if (existing) {
+        await db.scheduleColumns.update(id, {
+          deletedAt: now,
+          updatedAt: now,
+          clinicId,
+          pendingSync: true,
+          explicitDelete: true,
+          syncId: existing.syncId || id,
+        })
+      } else {
+        await db.scheduleColumns.put({
+          id,
+          syncId: id,
+          name: 'Silla recuperada',
+          order: 9999,
+          clinicId,
+          createdAt: now,
+          updatedAt: now,
+          deletedAt: now,
+          pendingSync: true,
+          explicitDelete: true,
+        })
+      }
     })
+
+    try {
+      const { renderCitas, syncCitasToLocalStorage } = await import('@/utils/agendaStorage')
+      await syncCitasToLocalStorage()
+      renderCitas()
+    } catch {
+      /* best-effort */
+    }
     await pushAgendaBestEffort()
   }
 

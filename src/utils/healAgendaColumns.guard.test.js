@@ -21,6 +21,8 @@ describe('healAgendaColumns — citas huérfanas tras purge', () => {
     assert.match(src, /healOrphanAgendaColumnIds/)
     assert.match(src, /Silla recuperada/)
     assert.match(src, /scheduleColumns\.put/)
+    assert.match(src, /explicitDelete/)
+    assert.match(src, /sealedDeletes/)
     assert.equal(/appointments\.update/.test(src), false)
     assert.equal(/columnId:\s*fallbackColumnId/.test(src), false)
   })

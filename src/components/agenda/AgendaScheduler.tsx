@@ -283,13 +283,11 @@ export function AgendaScheduler() {
 
   const gridColumns = useMemo(() => {
     const active = columns.filter(isActiveScheduleColumn)
-    const missing = planMissingScheduleColumnIds(
-      active.map((column) => column.id),
-      [
-        ...appointments.filter(isActiveAppointment).map((appointment) => appointment.columnId),
-        ...blocks.filter((block) => !block.deletedAt).map((block) => block.columnId),
-      ],
-    )
+    const knownIds = new Set(active.map((column) => column.id))
+    const missing = planMissingScheduleColumnIds(knownIds, [
+      ...appointments.filter(isActiveAppointment).map((appointment) => appointment.columnId),
+      ...blocks.filter((block) => !block.deletedAt).map((block) => block.columnId),
+    ])
     if (missing.length === 0) return active
     const maxOrder = active.reduce((max, column) => Math.max(max, Number(column.order) || 0), -1)
     const now = new Date().toISOString()
@@ -550,45 +548,47 @@ export function AgendaScheduler() {
     [addColumn],
   )
 
+  const requestDeleteColumn = useCallback(
+    async (column: Pick<ScheduleColumn, 'id' | 'name'>) => {
+      setColumnHeaderError('')
+      const appointmentsInColumn = await db.appointments
+        .where('columnId')
+        .equals(column.id)
+        .filter((appointment) => !appointment.deletedAt)
+        .toArray()
+      const blocksInColumn = await db.scheduleBlocks
+        .where('columnId')
+        .equals(column.id)
+        .filter((block) => !block.deletedAt)
+        .toArray()
+
+      if (appointmentsInColumn.length > 0 || blocksInColumn.length > 0) {
+        const confirmed = window.confirm(
+          `«${column.name}» tiene ${appointmentsInColumn.length} cita(s) y ${blocksInColumn.length} bloqueo(s) en la base local. Pueden estar en otras fechas o no verse en la grilla de hoy. Se eliminarán junto con la silla. ¿Continuar?`,
+        )
+        if (!confirmed) return
+        await ensureScheduleColumnPersisted(column as ScheduleColumn)
+        await deleteColumn(column.id, { force: true })
+        return
+      }
+
+      const confirmed = window.confirm(`¿Eliminar la silla «${column.name}»?`)
+      if (!confirmed) return
+      await ensureScheduleColumnPersisted(column as ScheduleColumn)
+      await deleteColumn(column.id)
+    },
+    [deleteColumn],
+  )
+
   const handleDeleteChair = useCallback(
     async (column: ScheduleColumn) => {
-      setColumnHeaderError('')
       try {
-        const appointmentsInColumn = await db.appointments
-          .where('columnId')
-          .equals(column.id)
-          .filter((appointment) => !appointment.deletedAt)
-          .count()
-        const blocksInColumn = await db.scheduleBlocks
-          .where('columnId')
-          .equals(column.id)
-          .filter((block) => !block.deletedAt)
-          .count()
-        if (appointmentsInColumn > 0 && blocksInColumn > 0) {
-          setColumnHeaderError(
-            `No se puede eliminar «${column.name}»: tiene citas programadas y horarios bloqueados. Mueva las citas y desbloquee esos horarios antes de eliminarla.`,
-          )
-          return
-        }
-        if (appointmentsInColumn > 0) {
-          setColumnHeaderError('No se puede eliminar una silla con citas programadas.')
-          return
-        }
-        if (blocksInColumn > 0) {
-          setColumnHeaderError(
-            `No se puede eliminar «${column.name}» porque tiene horarios bloqueados. Desbloquee esos horarios antes de eliminarla.`,
-          )
-          return
-        }
-        const confirmed = window.confirm(`¿Eliminar la silla «${column.name}»?`)
-        if (!confirmed) return
-        await ensureScheduleColumnPersisted(column)
-        await deleteColumn(column.id)
+        await requestDeleteColumn(column)
       } catch (error) {
         setColumnHeaderError(error instanceof Error ? error.message : 'Error al eliminar.')
       }
     },
-    [deleteColumn],
+    [requestDeleteColumn],
   )
 
   const columnHeaderMenuItems = useMemo<AgendaContextMenuItem[]>(() => {
@@ -1070,7 +1070,13 @@ export function AgendaScheduler() {
               columns={columns}
               onAdd={addColumn}
               onRename={renameColumn}
-              onDelete={deleteColumn}
+              onDelete={async (id) => {
+                const column = columns.find((entry) => entry.id === id) ?? {
+                  id,
+                  name: 'esta silla',
+                }
+                await requestDeleteColumn(column)
+              }}
               onReorder={reorderColumn}
             />
           )}

@@ -20,8 +20,15 @@ export type HealAgendaColumnsResult = {
 }
 
 export async function healOrphanAgendaColumnIds(): Promise<HealAgendaColumnsResult> {
-  const columns = (await db.scheduleColumns.toArray()).filter(isActiveScheduleColumn)
+  const allColumns = await db.scheduleColumns.toArray()
+  const columns = allColumns.filter(isActiveScheduleColumn)
   const known = new Set(columns.map((column) => column.id))
+  /** No resucitar una silla que el usuario borró a propósito. */
+  const sealedDeletes = new Set(
+    allColumns
+      .filter((column) => Boolean(column.deletedAt) && column.explicitDelete === true)
+      .map((column) => column.id),
+  )
 
   const appointments = await db.appointments.toArray()
   const blocks = await db.scheduleBlocks.toArray()
@@ -33,7 +40,9 @@ export async function healOrphanAgendaColumnIds(): Promise<HealAgendaColumnsResu
       .filter(Boolean),
   ]
 
-  const missingIds = planMissingScheduleColumnIds(known, referenced)
+  const missingIds = planMissingScheduleColumnIds(known, referenced).filter(
+    (columnId) => !sealedDeletes.has(columnId),
+  )
   if (missingIds.length === 0) {
     return { recreatedColumns: 0, columnIds: [] }
   }
