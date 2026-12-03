@@ -34,6 +34,49 @@ export function planMissingScheduleColumnIds(
 }
 
 /**
+ * Nombres+ids del seed automático antiguo. Solo estas filas intactas pueden podarse.
+ * Si el usuario renombró (p. ej. silla-1 → «Consultorio 1»), NUNCA se toca.
+ */
+export const FACTORY_SEED_SCHEDULE_COLUMNS = [
+  { id: 'silla-1', name: 'Silla 1' },
+  { id: 'silla-2', name: 'Silla 2' },
+  { id: 'consultorio-3', name: 'Consultorio 3' },
+] as const
+
+export function isUnalteredFactorySeedColumn(column: {
+  id?: string | null
+  name?: string | null
+}): boolean {
+  const id = String(column.id || '').trim()
+  const name = String(column.name || '').trim()
+  return FACTORY_SEED_SCHEDULE_COLUMNS.some((seed) => seed.id === id && seed.name === name)
+}
+
+/**
+ * Pure: ids de seed fantasma a eliminar.
+ * Conserva sillas del usuario (cualquier nombre propio, p. ej. Consultorio 1 / 2).
+ */
+export function planUnusedDefaultSeedColumnIds(
+  activeColumns: Iterable<{ id?: string | null; name?: string | null }>,
+  referencedColumnIds: Iterable<string | undefined | null>,
+): string[] {
+  const active = [...activeColumns]
+  const hasUserOwned = active.some((column) => !isUnalteredFactorySeedColumn(column))
+  if (!hasUserOwned) return []
+
+  const used = new Set(
+    [...referencedColumnIds].map((id) => String(id || '').trim()).filter(Boolean),
+  )
+  return active
+    .filter((column) => {
+      if (!isUnalteredFactorySeedColumn(column)) return false
+      const id = String(column.id || '').trim()
+      return Boolean(id) && !used.has(id)
+    })
+    .map((column) => String(column.id).trim())
+}
+
+/**
  * Stamp LWW de agenda — mismo criterio que server clinicalSyncStore.stamp:
  * max(deletedAt, updatedAt). No usa serverUpdatedAt (el servidor tampoco).
  */

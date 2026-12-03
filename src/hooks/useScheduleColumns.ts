@@ -193,6 +193,10 @@ export function useScheduleColumns() {
   }
 }
 
+/**
+ * Solo si Dexie no tiene ninguna silla: crea UNA columna placeholder.
+ * No inventar Silla 2 / Consultorio 3 (antes se mezclaban con el pull real → 4 sillas).
+ */
 export async function seedDefaultColumns(): Promise<void> {
   const count = await db.scheduleColumns.count()
   if (count > 0) return
@@ -200,20 +204,15 @@ export async function seedDefaultColumns(): Promise<void> {
   const { DEFAULT_SCHEDULE_COLUMN_IDS } = await import('@/utils/healAgendaColumns')
   const clinicId = getCurrentClinicId() || undefined
   const now = new Date().toISOString()
-  const defaults = [
-    { id: DEFAULT_SCHEDULE_COLUMN_IDS[0], name: 'Silla 1', order: 0 },
-    { id: DEFAULT_SCHEDULE_COLUMN_IDS[1], name: 'Silla 2', order: 1 },
-    { id: DEFAULT_SCHEDULE_COLUMN_IDS[2], name: 'Consultorio 3', order: 2 },
-  ]
-
-  for (const col of defaults) {
-    await db.scheduleColumns.add({
-      ...col,
-      syncId: col.id,
-      clinicId,
-      createdAt: now,
-      updatedAt: now,
-      pendingSync: Boolean(clinicId),
-    })
-  }
+  const id = DEFAULT_SCHEDULE_COLUMN_IDS[0]
+  await db.scheduleColumns.add({
+    id,
+    syncId: id,
+    name: 'Silla 1',
+    order: 0,
+    clinicId,
+    createdAt: now,
+    updatedAt: now,
+    pendingSync: Boolean(clinicId),
+  })
 }

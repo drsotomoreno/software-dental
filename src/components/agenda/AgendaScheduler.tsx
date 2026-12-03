@@ -217,17 +217,42 @@ export function AgendaScheduler() {
     reorderColumn,
   } = useScheduleColumns()
 
-  // Seed sillas si Dexie está vacío; luego heal recrea sillas por id (sin mutar citas).
+  // Las sillas las define el usuario. Solo: pull → heal huérfanas → quitar seed fantasma
+  // (Silla 1/2/Consultorio 3 intactos). Nunca renombrar Consultorio 1/2.
   useEffect(() => {
     if (columnsLoading) return
     void (async () => {
       try {
         if (columns.length === 0) {
-          const { seedDefaultColumns } = await import('@/hooks/useScheduleColumns')
-          await seedDefaultColumns()
+          try {
+            const { pullSlimClinicMetadata } = await import('@/services/clinicalSyncService')
+            await pullSlimClinicMetadata()
+          } catch {
+            /* offline / sin sesión */
+          }
+          const activeCount = await db.scheduleColumns
+            .filter((row) => !row.deletedAt)
+            .count()
+          // Placeholder mínimo solo si la clínica no tiene ninguna silla tras el pull.
+          if (activeCount === 0) {
+            const { seedDefaultColumns } = await import('@/hooks/useScheduleColumns')
+            await seedDefaultColumns()
+          }
         }
-        const { healOrphanAgendaColumnIds } = await import('@/utils/healAgendaColumns')
+        const {
+          healOrphanAgendaColumnIds,
+          pruneUnusedDefaultSeedColumns,
+        } = await import('@/utils/healAgendaColumns')
         await healOrphanAgendaColumnIds()
+        const pruned = await pruneUnusedDefaultSeedColumns()
+        if (pruned.pruned > 0) {
+          try {
+            const { pushAgendaNow } = await import('@/services/clinicalSyncService')
+            await pushAgendaNow({ writeEmergencyOnFailure: true })
+          } catch {
+            /* best-effort */
+          }
+        }
       } catch (error) {
         console.warn('[agenda] seed/heal columnas:', error)
       }

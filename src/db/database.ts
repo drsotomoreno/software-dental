@@ -1270,44 +1270,6 @@ database.diagnosticAids.hook('updating', (mods, _primKey, obj) => {
 
 registerDentalDatabaseHooks(db)
 
-async function seedDefaultColumns(): Promise<void> {
-  const count = await db.scheduleColumns.count()
-  if (count > 0) return
-
-  const { DEFAULT_SCHEDULE_COLUMN_IDS } = await import('@/utils/healAgendaColumns')
-  const now = new Date().toISOString()
-  const defaults = [
-    { id: DEFAULT_SCHEDULE_COLUMN_IDS[0], name: 'Silla 1', order: 0 },
-    { id: DEFAULT_SCHEDULE_COLUMN_IDS[1], name: 'Silla 2', order: 1 },
-    { id: DEFAULT_SCHEDULE_COLUMN_IDS[2], name: 'Consultorio 3', order: 2 },
-  ]
-
-  const clinicId = (() => {
-    try {
-      return getCurrentClinicId() || undefined
-    } catch {
-      return undefined
-    }
-  })()
-  for (const col of defaults) {
-    await db.scheduleColumns.add({
-      ...col,
-      syncId: col.id,
-      clinicId,
-      createdAt: now,
-      updatedAt: now,
-      pendingSync: Boolean(clinicId),
-    })
-  }
-
-  try {
-    const { healOrphanAgendaColumnIds } = await import('@/utils/healAgendaColumns')
-    await healOrphanAgendaColumnIds()
-  } catch {
-    /* no bloquear seed */
-  }
-}
-
 async function ensureUserCredentials(userId: string, password: string): Promise<void> {
   const existing = await db.userCredentials.get(userId)
   if (existing) return
@@ -1383,7 +1345,8 @@ export async function seedDemoData(): Promise<void> {
   await ensureUserCredentials('user-demo-001', DEMO_DEFAULT_PASSWORD)
   await ensureUserCredentials('user-demo-admin', DEMO_DEFAULT_PASSWORD)
 
-  await seedDefaultColumns()
+  // No seedear sillas aquí: corre antes del login/pull y inventaba Silla 1/2/Consultorio 3
+  // que luego se mezclaban con las reales de la clínica.
   await seedCatalogsIfEmpty()
   await seedDemoDentalServices()
 
