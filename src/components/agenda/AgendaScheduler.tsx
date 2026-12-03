@@ -58,7 +58,7 @@ import { useScheduleBlocks } from '@/hooks/useScheduleBlocks'
 import { isActiveAppointment, isActiveScheduleColumn, type Appointment, type ScheduleColumn } from '@/types/appointment'
 import { planMissingScheduleColumnIds } from '@/utils/agendaMergeRules'
 import type { ScheduleBlock } from '@/types/scheduleBlock'
-import { findBlockAtSlot, isSlotBlocked } from '@/utils/scheduleBlocks'
+import { findBlockAtSlot, isDayFullyBlocked, isSlotBlocked } from '@/utils/scheduleBlocks'
 import { generateTimeSlots } from '@/constants/procedures'
 import {
   appointmentsCoveringSlots,
@@ -390,6 +390,9 @@ export function AgendaScheduler() {
     const columnIds = columnsRef.current.map((column) => column.id)
     const anchor = { date: clicked.date, startTime: clicked.startTime, columnId: clicked.columnId }
     const range = singleContiguousRange(slots)
+    const dayAlreadyBlocked = Boolean(
+      clicked.date && isDayFullyBlocked(clicked.date, blocksRef.current),
+    )
 
     const items: AgendaContextMenuItem[] = [
       {
@@ -436,6 +439,13 @@ export function AgendaScheduler() {
         icon: '🚫',
         disabled: slots.length === 0,
         onClick: () => setSlotAction({ kind: 'block', slots }),
+      },
+      {
+        id: 'block-day',
+        label: 'Bloquear día',
+        icon: '⬛',
+        disabled: !clicked.date || dayAlreadyBlocked,
+        onClick: () => openBlockDayModal(clicked.date),
       },
       {
         id: 'unblock',
