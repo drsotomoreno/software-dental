@@ -209,7 +209,17 @@ function requireMirrorKeys(clinicId, fields, operation) {
 }
 
 /**
- * Crea/reprograma cita futura: limpia reminders y marca follow-ups como scheduled.
+ * ¿Hay que anular flags WhatsApp (reminders + respuesta del paciente)?
+ * Solo al crear o al cambiar de verdad el start_time — nunca en un push
+ * rutinario de clinical-sync sobre la misma cita futura.
+ */
+export function shouldClearWhatsappReminderFlags({ isNew = false, rescheduled = false } = {}) {
+  return Boolean(isNew || rescheduled)
+}
+
+/**
+ * Crea/reprograma cita futura.
+ * Limpia reminders / whatsapp_response_* solo si isNew || rescheduled.
  */
 export async function upsertFutureAppointmentMirror(clinicId, fields) {
   await ensureWhatsappClinicSchema()
@@ -242,7 +252,7 @@ export async function upsertFutureAppointmentMirror(clinicId, fields) {
       startTime &&
       previousStart !== new Date(startTime).toISOString()
     const isNew = !prev.rows[0]
-    const clearReminders = isNew || rescheduled || isFutureAppointmentStatus(status)
+    const clearReminders = shouldClearWhatsappReminderFlags({ isNew, rescheduled })
 
     let appointmentId = pgUuid(prev.rows[0]?.id)
     if (appointmentId) {

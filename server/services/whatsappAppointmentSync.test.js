@@ -11,6 +11,7 @@ import {
   peekPendingAppointmentMirrors,
   pgText,
   pgUuid,
+  shouldClearWhatsappReminderFlags,
 } from './whatsappAppointmentSync.js'
 
 const DIR = dirname(fileURLToPath(import.meta.url))
@@ -116,4 +117,32 @@ test('binds de cancelación e inserción no_show son tipados en fuente', async (
     /INSERT INTO no_show_followups \([\s\S]*\$1::uuid, \$2::uuid, \$3::uuid, \$4::int, \$5::timestamptz, \$6::text/,
   )
   assert.match(src, /missed_appointment_id = \$2::uuid/)
+})
+
+test('push rutinario de cita futura NO limpia flags WhatsApp; reasignar/crear sí', () => {
+  // Cita existente, mismo horario (clinical-sync rutinario) — conserva
+  // whatsapp_response_status = 'reschedule_requested' y reminder_*_sent_at.
+  assert.equal(
+    shouldClearWhatsappReminderFlags({ isNew: false, rescheduled: false }),
+    false,
+  )
+  // Reasignación real de start_time → limpia respuesta y reminders.
+  assert.equal(
+    shouldClearWhatsappReminderFlags({ isNew: false, rescheduled: true }),
+    true,
+  )
+  // Alta nueva → parte limpia.
+  assert.equal(
+    shouldClearWhatsappReminderFlags({ isNew: true, rescheduled: false }),
+    true,
+  )
+})
+
+test('upsertFuture ya no usa isFutureAppointmentStatus para clearReminders', async () => {
+  const src = await readFile(SRC, 'utf8')
+  assert.match(src, /shouldClearWhatsappReminderFlags\(\{\s*isNew,\s*rescheduled\s*\}\)/)
+  assert.doesNotMatch(
+    src,
+    /clearReminders\s*=\s*isNew\s*\|\|\s*rescheduled\s*\|\|\s*isFutureAppointmentStatus/,
+  )
 })
