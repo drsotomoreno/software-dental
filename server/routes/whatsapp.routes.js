@@ -5,6 +5,7 @@ import { Router } from 'express'
 import {
   createWhatsappCheckout,
   getWhatsappStatus,
+  listWhatsappAppointmentStatuses,
   listWhatsappNoShows,
   patchWhatsappNoShow,
   patchWhatsappSettings,
@@ -25,6 +26,7 @@ router.patch('/settings', patchWhatsappSettings)
 
 router.post('/checkout', requirePaidWhatsappSubscription, createWhatsappCheckout)
 
+router.get('/appointment-statuses', listWhatsappAppointmentStatuses)
 router.get('/no-shows', listWhatsappNoShows)
 router.patch('/no-shows/:id', patchWhatsappNoShow)
 

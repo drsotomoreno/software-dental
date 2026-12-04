@@ -258,6 +258,8 @@ export async function upsertFutureAppointmentMirror(clinicId, fields) {
            reminder_48h_sent_at = CASE WHEN $7::boolean THEN NULL ELSE reminder_48h_sent_at END,
            reminder_24h_sent_at = CASE WHEN $7::boolean THEN NULL ELSE reminder_24h_sent_at END,
            confirmed_by_patient = CASE WHEN $7::boolean THEN FALSE ELSE confirmed_by_patient END,
+           whatsapp_response_status = CASE WHEN $7::boolean THEN NULL ELSE whatsapp_response_status END,
+           whatsapp_response_at = CASE WHEN $7::boolean THEN NULL ELSE whatsapp_response_at END,
            updated_at = CURRENT_TIMESTAMP
          WHERE id = $8::uuid
          RETURNING id`,

@@ -25,6 +25,9 @@ export type WhatsappStatus = {
   whatsapp_connected: boolean
   whatsapp_phone_number_id: string | null
   whatsapp_waba_id: string | null
+  whatsapp_contact_phone: string | null
+  whatsapp_wa_me_url: string | null
+  uses_platform_sender: boolean
   has_access_token: boolean
   reminders_balance: number
   chatbot_sessions_balance: number
@@ -112,6 +115,9 @@ export async function fetchWhatsappStatus(): Promise<WhatsappStatus> {
     whatsapp_connected: payload.whatsapp_connected === true,
     whatsapp_phone_number_id: payload.whatsapp_phone_number_id ?? null,
     whatsapp_waba_id: payload.whatsapp_waba_id ?? null,
+    whatsapp_contact_phone: payload.whatsapp_contact_phone ?? null,
+    whatsapp_wa_me_url: payload.whatsapp_wa_me_url ?? null,
+    uses_platform_sender: payload.uses_platform_sender === true,
     has_access_token: payload.has_access_token === true,
     reminders_balance: Number(payload.reminders_balance) || 0,
     chatbot_sessions_balance: Number(payload.chatbot_sessions_balance) || 0,
@@ -131,6 +137,7 @@ export async function fetchWhatsappStatus(): Promise<WhatsappStatus> {
 
 export async function patchWhatsappSettings(patch: {
   chatbot_enabled?: boolean
+  whatsapp_contact_phone?: string
 }): Promise<Partial<WhatsappStatus>> {
   return authFetch('/api/whatsapp/settings', {
     method: 'PATCH',
@@ -147,6 +154,28 @@ export async function createWhatsappCheckout(packageId: string): Promise<Whatsap
     throw new Error('No se pudo preparar el checkout Bold del paquete WhatsApp.')
   }
   return payload
+}
+
+export interface WhatsappAppointmentStatusItem {
+  syncId: string
+  confirmedByPatient: boolean
+  whatsappResponseStatus: string | null
+  whatsappResponseAt: string | null
+  reminder48hSentAt: string | null
+  reminder24hSentAt: string | null
+  startTime?: string | null
+  status?: string | null
+}
+
+export async function fetchWhatsappAppointmentStatuses(): Promise<WhatsappAppointmentStatusItem[]> {
+  try {
+    const payload = await authFetch<{ items?: WhatsappAppointmentStatusItem[] }>(
+      '/api/whatsapp/appointment-statuses',
+    )
+    return Array.isArray(payload.items) ? payload.items : []
+  } catch {
+    return []
+  }
 }
 
 export async function fetchWhatsappNoShows(status?: string): Promise<WhatsappNoShowItem[]> {

@@ -1,19 +1,29 @@
 /**
  * Webhook Meta Cloud API — verificación + mensajes entrantes (confirmación / chatbot).
  * Montaje: app.use('/api/webhooks/whatsapp', whatsappWebhookRoutes)
+ *
+ * Aislamiento multi-tenant: línea propia por phone_number_id; línea plataforma
+ * compartida se enruta por el teléfono del paciente (cita / sesión chatbot).
  */
 import { Router } from 'express'
 import {
-  findClinicByWhatsappPhoneNumberId,
+  resolveClinicForWhatsappInbound,
 } from '../services/whatsappClinicStore.js'
 import {
   BTN_CONFIRMAR_CITA,
   BTN_NO_CONTACTAR,
+  RESCHEDULE_ACK_MESSAGE,
   confirmNextAppointment,
   handleChatbotInbound,
+  isRescheduleRequestInbound,
+  markNextAppointmentRescheduleRequested,
   optOutNoShowFollowups,
 } from '../services/whatsappChatbot.service.js'
-import { sendTextMessage, normalizeMetaRecipient } from '../services/metaWhatsappClient.js'
+import {
+  appendClinicContactFooter,
+  normalizeMetaRecipient,
+  sendTextMessage,
+} from '../services/metaWhatsappClient.js'
 
 const router = Router()
 const LOG = '[WhatsAppWebhook]'
@@ -80,6 +90,13 @@ function textFromMessage(message) {
   return ''
 }
 
+function clinicContextFromRow(clinic) {
+  return {
+    clinicName: clinic?.nombre || '',
+    contactPhone: clinic?.whatsapp_contact_phone || '',
+  }
+}
+
 /**
  * POST — eventos entrantes Meta
  */
@@ -96,14 +113,18 @@ router.post('/', async (req, res) => {
       const from = normalizeMetaRecipient(message?.from)
       if (!phoneNumberId || !from) continue
 
-      const clinic = await findClinicByWhatsappPhoneNumberId(phoneNumberId)
+      const clinic = await resolveClinicForWhatsappInbound(phoneNumberId, from)
       if (!clinic) {
-        console.warn(LOG, 'Clínica no encontrada para phone_number_id', phoneNumberId)
+        console.warn(LOG, 'Clínica no encontrada para inbound', {
+          phoneNumberId,
+          fromSuffix: from.slice(-4),
+        })
         continue
       }
 
       const buttonId = buttonIdFromMessage(message).toUpperCase()
       const textBody = textFromMessage(message)
+      const ctx = clinicContextFromRow(clinic)
 
       if (buttonId === BTN_CONFIRMAR_CITA || /confirmar\s*cita/i.test(textBody)) {
         const appt = await confirmNextAppointment(clinic.id, from)
@@ -120,6 +141,24 @@ router.post('/', async (req, res) => {
           body: when
             ? `✅ Cita confirmada para ${when}. ¡Le esperamos!`
             : '✅ Gracias. Su confirmación quedó registrada.',
+          clinicContext: ctx,
+        })
+        continue
+      }
+
+      // "Necesito reagendar": NO auto-agenda ni consume sesión de chatbot.
+      if (isRescheduleRequestInbound(buttonId, textBody)) {
+        const appt = await markNextAppointmentRescheduleRequested(clinic.id, from)
+        console.info(LOG, 'Reschedule requested', {
+          clinicId: clinic.id,
+          appointmentId: appt?.id || null,
+          syncId: appt?.sync_id || null,
+        })
+        await sendTextMessage({
+          clinicId: clinic.id,
+          toPhone: from,
+          body: RESCHEDULE_ACK_MESSAGE,
+          appendClinicFooter: false,
         })
         continue
       }
@@ -129,12 +168,15 @@ router.post('/', async (req, res) => {
         await sendTextMessage({
           clinicId: clinic.id,
           toPhone: from,
-          body: 'Entendido. No le contactaremos más por inasistencias. Si cambia de opinión, escríbanos.',
+          body: appendClinicContactFooter(
+            'Entendido. No le contactaremos más por inasistencias. Si cambia de opinión, escríbanos.',
+            ctx,
+          ),
         })
         continue
       }
 
-      // Chatbot híbrido (mensajes de atención / menú).
+      // Chatbot híbrido (mensajes de atención / menú). Créditos solo de esta clínica.
       const result = await handleChatbotInbound({
         clinicRow: clinic,
         patientPhone: from,

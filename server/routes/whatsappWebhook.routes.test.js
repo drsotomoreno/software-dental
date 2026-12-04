@@ -12,7 +12,12 @@ test('webhook WhatsApp valida hub.verify_token y monta POST', async () => {
   assert.match(src, /META_WEBHOOK_VERIFY_TOKEN/)
   assert.match(src, /CONFIRMAR_CITA/)
   assert.match(src, /NO_CONTACTAR/)
+  assert.match(src, /isRescheduleRequestInbound/)
+  assert.match(src, /markNextAppointmentRescheduleRequested/)
+  assert.match(src, /RESCHEDULE_ACK_MESSAGE/)
+  assert.match(src, /appendClinicFooter:\s*false/)
   assert.match(src, /handleChatbotInbound/)
+  assert.match(src, /resolveClinicForWhatsappInbound/)
 })
 
 test('server.js monta webhook y cron de recordatorios', async () => {

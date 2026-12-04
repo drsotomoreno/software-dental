@@ -18,6 +18,7 @@ import {
   resolveClinicUuid,
   updateClinicWhatsappCredentials,
 } from '../services/whatsappClinicStore.js'
+import { listAppointmentWhatsappStatuses } from '../services/whatsappChatbot.service.js'
 import { isSuperAdminUser } from '../services/subscriptionAuthStore.js'
 
 const ORDERS_FILE = join(config.dataDir, 'bold-orders.json')
@@ -223,6 +224,36 @@ export async function createWhatsappCheckout(req, res) {
   }
 }
 
+/** GET /api/whatsapp/appointment-statuses — badges de confirmación / reagendar en agenda. */
+export async function listWhatsappAppointmentStatuses(req, res) {
+  try {
+    const user = sessionUser(req)
+    const clinicId = await resolveClinicUuid(user)
+    if (!clinicId) {
+      return res.status(404).json({
+        success: false,
+        ok: false,
+        error: 'No se encontró la clínica asociada a la sesión.',
+      })
+    }
+    const items = await listAppointmentWhatsappStatuses(clinicId)
+    return res.json({
+      success: true,
+      ok: true,
+      clinic_id: clinicId,
+      count: items.length,
+      items,
+    })
+  } catch (error) {
+    console.error('[WhatsApp] GET /appointment-statuses:', error)
+    return res.status(500).json({
+      success: false,
+      ok: false,
+      error: 'No se pudieron leer los estados WhatsApp de las citas.',
+    })
+  }
+}
+
 /** GET /api/whatsapp/no-shows */
 export async function listWhatsappNoShows(req, res) {
   try {
@@ -282,14 +313,24 @@ export async function patchWhatsappSettings(req, res) {
           ? body.chatbotEnabled
           : undefined
 
+    const contactPhone =
+      body.whatsapp_contact_phone ??
+      body.contactPhone ??
+      body.phone ??
+      body.telefono ??
+      undefined
+
     const updated = await updateClinicWhatsappCredentials(clinicId, {
       chatbotEnabled,
       connected: typeof body.whatsapp_connected === 'boolean' ? body.whatsapp_connected : undefined,
+      contactPhone,
+      // Credenciales Meta propias (opcionales; la mayoría usa la línea plataforma).
       phoneNumberId: body.whatsapp_phone_number_id ?? body.phoneNumberId,
       wabaId: body.whatsapp_waba_id ?? body.wabaId,
       accessToken: body.whatsapp_access_token ?? body.accessToken,
     })
 
+    // updated incluye waba_subscription (best-effort); nunca incluye el token en claro.
     return res.json({
       success: true,
       ok: true,

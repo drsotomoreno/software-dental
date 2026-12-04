@@ -35,6 +35,16 @@ export interface Appointment {
   deletedAt?: string
   /** Solo un borrado pedido por el usuario puede tumbar la cita en el servidor. */
   explicitDelete?: boolean
+  /** Espejo WhatsApp: el paciente confirmó por plantilla. */
+  confirmedByPatient?: boolean
+  /**
+   * Respuesta WhatsApp al recordatorio:
+   * `confirmed` | `reschedule_requested` | null/undefined si aún no respondió.
+   */
+  whatsappResponseStatus?: 'confirmed' | 'reschedule_requested' | string | null
+  whatsappResponseAt?: string | null
+  reminder48hSentAt?: string | null
+  reminder24hSentAt?: string | null
 }
 
 export function isActiveAppointment(appointment: Pick<Appointment, 'deletedAt'>): boolean {

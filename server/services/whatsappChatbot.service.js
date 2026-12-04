@@ -5,6 +5,7 @@
 import { hasActivePaidSubscription } from '../../shared/whatsappPackages.js'
 import { listAllSubscriptionUsers } from './subscriptionAuthStore.js'
 import {
+  appendClinicContactFooter,
   normalizeMetaRecipient,
   sendInteractiveMessage,
   sendTextMessage,
@@ -18,13 +19,33 @@ import {
 import {
   debitChatbotSessionCredit,
   ensureWhatsappClinicSchema,
+  refundChatbotSessionCredit,
 } from './whatsappClinicStore.js'
 
 export const BTN_CONFIRMAR_CITA = 'CONFIRMAR_CITA'
 export const BTN_NO_CONTACTAR = 'NO_CONTACTAR'
+/** Payload / texto del QUICK_REPLY de plantillas cita_48h / cita_24h. */
+export const BTN_REAGENDAR = 'NECESITO_REAGENDAR'
 export const BTN_AGENDAR = 'AGENDAR_CITA'
 export const BTN_HORARIOS = 'HORARIOS_UBICACION'
 export const BTN_PRECIOS = 'PRECIOS_SERVICIOS'
+
+export const RESCHEDULE_ACK_MESSAGE =
+  'Entendido. Ya registramos tu solicitud de cambio de cita; pronto nos comunicaremos contigo para reagendar.'
+
+/** ¿El inbound es “Necesito reagendar” (botón o texto)? */
+export function isRescheduleRequestInbound(buttonId, textBody) {
+  const id = String(buttonId || '')
+    .trim()
+    .toUpperCase()
+    .replace(/\s+/g, '_')
+  if (id === BTN_REAGENDAR) return true
+  const text = String(textBody || '').trim()
+  if (/necesito\s*reagendar/i.test(text)) return true
+  if (/^reagendar$/i.test(text)) return true
+  if (/reprogramar|cambiar\s*(la\s*)?cita/i.test(text)) return true
+  return false
+}
 
 export async function getChatSession(clinicId, patientPhone) {
   const phone = normalizeMetaRecipient(patientPhone)
@@ -92,6 +113,23 @@ export async function touchChatSession(clinicId, patientPhone, now = new Date())
   })
 }
 
+/** Elimina la ventana si Meta rechazó el primer envío tras debitar. */
+export async function clearChatSession(clinicId, patientPhone) {
+  const phone = normalizeMetaRecipient(patientPhone)
+  if (!phone) return false
+  await ensureWhatsappClinicSchema()
+  return withPgClient(async (client) => {
+    const result = await client.query(
+      `DELETE FROM whatsapp_chat_sessions
+        WHERE clinic_id::text = $1::text
+          AND patient_phone = $2::text
+        RETURNING id`,
+      [String(clinicId), phone],
+    )
+    return Boolean(result.rows[0])
+  })
+}
+
 /**
  * Abre o reutiliza ventana 24h. Descuenta 1 crédito solo al abrir ventana nueva.
  */
@@ -144,6 +182,8 @@ export async function confirmNextAppointment(clinicId, patientPhone, now = new D
     const result = await client.query(
       `UPDATE appointments
           SET confirmed_by_patient = TRUE,
+              whatsapp_response_status = 'confirmed',
+              whatsapp_response_at = $3::timestamptz,
               updated_at = CURRENT_TIMESTAMP
         WHERE id = (
           SELECT id FROM appointments
@@ -155,10 +195,93 @@ export async function confirmNextAppointment(clinicId, patientPhone, now = new D
            ORDER BY start_time ASC
            LIMIT 1
         )
-        RETURNING id, start_time, patient_name, sync_id`,
+        RETURNING id, start_time, patient_name, sync_id,
+                  confirmed_by_patient, whatsapp_response_status, whatsapp_response_at`,
       [String(clinicId), phone, now.toISOString()],
     )
     return result.rows[0] || null
+  })
+}
+
+/**
+ * Paciente pidió reagendar: no borra la cita; marca estado para recepción.
+ * No descuenta créditos de recordatorios ni sesiones de chatbot.
+ */
+export async function markNextAppointmentRescheduleRequested(
+  clinicId,
+  patientPhone,
+  now = new Date(),
+) {
+  const phone = normalizeMetaRecipient(patientPhone)
+  await ensureWhatsappClinicSchema()
+  return withPgClient(async (client) => {
+    const result = await client.query(
+      `UPDATE appointments
+          SET confirmed_by_patient = FALSE,
+              whatsapp_response_status = 'reschedule_requested',
+              whatsapp_response_at = $3::timestamptz,
+              updated_at = CURRENT_TIMESTAMP
+        WHERE id = (
+          SELECT id FROM appointments
+           WHERE clinic_id::text = $1::text
+             AND patient_phone = $2::text
+             AND start_time >= $3::timestamptz
+             AND lower(COALESCE(status, 'programada')) NOT IN
+                 ('cancelada', 'cancelled', 'completada', 'completed', 'no_asistio', 'no_show')
+           ORDER BY start_time ASC
+           LIMIT 1
+        )
+        RETURNING id, start_time, patient_name, sync_id,
+                  confirmed_by_patient, whatsapp_response_status, whatsapp_response_at`,
+      [String(clinicId), phone, now.toISOString()],
+    )
+    return result.rows[0] || null
+  })
+}
+
+/**
+ * Flags WhatsApp de citas próximas (para badges en agenda).
+ */
+export async function listAppointmentWhatsappStatuses(clinicId, { now = new Date() } = {}) {
+  await ensureWhatsappClinicSchema()
+  return withPgClient(async (client) => {
+    const result = await client.query(
+      `SELECT sync_id,
+              confirmed_by_patient,
+              whatsapp_response_status,
+              whatsapp_response_at,
+              reminder_48h_sent_at,
+              reminder_24h_sent_at,
+              start_time,
+              status
+         FROM appointments
+        WHERE clinic_id::text = $1::text
+          AND sync_id IS NOT NULL
+          AND btrim(sync_id) <> ''
+          AND start_time >= ($2::timestamptz - INTERVAL '1 day')
+          AND start_time <= ($2::timestamptz + INTERVAL '60 days')
+          AND lower(COALESCE(status, 'programada')) NOT IN
+              ('cancelada', 'cancelled', 'completada', 'completed', 'deleted')
+        ORDER BY start_time ASC
+        LIMIT 500`,
+      [String(clinicId), now.toISOString()],
+    )
+    return result.rows.map((row) => ({
+      syncId: row.sync_id,
+      confirmedByPatient: row.confirmed_by_patient === true,
+      whatsappResponseStatus: row.whatsapp_response_status || null,
+      whatsappResponseAt: row.whatsapp_response_at
+        ? new Date(row.whatsapp_response_at).toISOString()
+        : null,
+      reminder48hSentAt: row.reminder_48h_sent_at
+        ? new Date(row.reminder_48h_sent_at).toISOString()
+        : null,
+      reminder24hSentAt: row.reminder_24h_sent_at
+        ? new Date(row.reminder_24h_sent_at).toISOString()
+        : null,
+      startTime: row.start_time ? new Date(row.start_time).toISOString() : null,
+      status: row.status || null,
+    }))
   })
 }
 
@@ -283,13 +406,13 @@ export async function suggestAvailabilitySlots(clinicId, now = new Date()) {
   return slots
 }
 
-export function mainMenuInteractive(clinicName) {
+export function mainMenuInteractive(clinicName, contactPhone) {
   const name = String(clinicName || 'nuestra clínica').slice(0, 60)
+  const base = `Hola, soy el asistente de ${name}. ¿En qué podemos ayudarle?`
+  const text = appendClinicContactFooter(base, { clinicName: name, contactPhone }).slice(0, 1024)
   return {
     type: 'button',
-    body: {
-      text: `Hola, soy el asistente de ${name}. ¿En qué podemos ayudarle?`,
-    },
+    body: { text },
     action: {
       buttons: [
         { type: 'reply', reply: { id: BTN_AGENDAR, title: 'Agendar cita' } },
@@ -297,6 +420,13 @@ export function mainMenuInteractive(clinicName) {
         { type: 'reply', reply: { id: BTN_PRECIOS, title: 'Precios y servicios' } },
       ],
     },
+  }
+}
+
+function clinicCtx(clinicRow) {
+  return {
+    clinicName: clinicRow?.nombre || '',
+    contactPhone: clinicRow?.whatsapp_contact_phone || '',
   }
 }
 
@@ -324,6 +454,14 @@ export async function handleChatbotInbound({
   textBody,
   now = new Date(),
 }) {
+  const id = String(buttonId || '').trim().toUpperCase()
+  const text = String(textBody || '').trim().toLowerCase()
+
+  // "Necesito reagendar" lo atiende el webhook (sin debitar chatbot).
+  if (isRescheduleRequestInbound(buttonId, textBody) || isRescheduleRequestInbound(id, text)) {
+    return { ok: false, code: 'RESCHEDULE_HANDLED_BY_WEBHOOK', replied: false, debit: false }
+  }
+
   const paid = await resolveClinicPaidFlag(clinicRow)
   const windowGate = await ensureChatbotWindow({
     clinicRow,
@@ -344,8 +482,40 @@ export async function handleChatbotInbound({
     }
   }
 
-  const id = String(buttonId || '').trim().toUpperCase()
-  const text = String(textBody || '').trim().toLowerCase()
+  const ctx = clinicCtx(clinicRow)
+
+  async function finalizeOutbound(sent, action, extra = {}) {
+    if (sent?.dryRun === true && sent?.ok) {
+      return { ok: true, replied: true, action, dryRun: true, debit: windowGate.debit === true, ...extra }
+    }
+    const wamid = String(sent?.messageId || '').trim()
+    const accepted = Boolean(sent?.ok && wamid && !wamid.startsWith('dryrun-'))
+    if (!accepted) {
+      if (windowGate.debit === true) {
+        await refundChatbotSessionCredit(clinicRow.id).catch(() => undefined)
+        await clearChatSession(clinicRow.id, patientPhone).catch(() => undefined)
+      }
+      return {
+        ok: false,
+        replied: false,
+        action,
+        code: 'SEND_FAILED',
+        error: sent?.error || 'Meta rechazó el envío del chatbot.',
+        debit: false,
+        ...extra,
+      }
+    }
+    return {
+      ok: true,
+      replied: true,
+      action,
+      messageId: wamid,
+      debit: windowGate.debit === true,
+      source: sent.source || null,
+      fellBackFromClinic: sent.fellBackFromClinic === true,
+      ...extra,
+    }
+  }
 
   if (id === BTN_AGENDAR || /agendar|cita|turno/.test(text)) {
     const slots = await suggestAvailabilitySlots(clinicRow.id, now)
@@ -354,34 +524,45 @@ export async function handleChatbotInbound({
       slots.length > 0
         ? `Tenemos disponibilidad aproximada:\n• ${slots.join('\n• ')}\n\nResponda con el horario preferido o llame a la clínica para confirmar.`
         : 'Por ahora no detectamos huecos libres en la agenda espejo. Un asesor le contactará para agendar.'
-    await sendTextMessage({ clinicId: clinicRow.id, toPhone: patientPhone, body })
-    return { ok: true, replied: true, action: 'agendar', slots }
+    const sent = await sendTextMessage({
+      clinicId: clinicRow.id,
+      toPhone: patientPhone,
+      body,
+      clinicContext: ctx,
+    })
+    return finalizeOutbound(sent, 'agendar', { slots })
   }
 
   if (id === BTN_HORARIOS || /horario|ubicaci[oó]n|direcci[oó]n/.test(text)) {
     const address = String(clinicRow.direccion || '').trim() || 'Consulte la dirección con recepción.'
     const body = `Horario de atención habitual: lunes a viernes 8:00–12:00 y 14:00–18:00 (hora Colombia).\nUbicación: ${address}\nClínica: ${clinicRow.nombre || 'mihistoriadental'}.`
-    await sendTextMessage({ clinicId: clinicRow.id, toPhone: patientPhone, body })
-    return { ok: true, replied: true, action: 'horarios' }
+    const sent = await sendTextMessage({
+      clinicId: clinicRow.id,
+      toPhone: patientPhone,
+      body,
+      clinicContext: ctx,
+    })
+    return finalizeOutbound(sent, 'horarios')
   }
 
   if (id === BTN_PRECIOS || /precio|tarifa|servicio|costo/.test(text)) {
-    await sendTextMessage({
+    const sent = await sendTextMessage({
       clinicId: clinicRow.id,
       toPhone: patientPhone,
       body:
         'Los valores dependen del plan de tratamiento. Podemos enviarle un presupuesto personalizado tras valoración. ¿Desea agendar una valoración?',
+      clinicContext: ctx,
     })
-    return { ok: true, replied: true, action: 'precios' }
+    return finalizeOutbound(sent, 'precios')
   }
 
   // Menú por defecto
-  await sendInteractiveMessage({
+  const sent = await sendInteractiveMessage({
     clinicId: clinicRow.id,
     toPhone: patientPhone,
-    interactivePayload: mainMenuInteractive(clinicRow.nombre),
+    interactivePayload: mainMenuInteractive(clinicRow.nombre, clinicRow.whatsapp_contact_phone),
   })
-  return { ok: true, replied: true, action: 'menu', debit: windowGate.debit === true }
+  return finalizeOutbound(sent, 'menu')
 }
 
 export { shouldDebitChatbotSession, canOpenChatbotSession }

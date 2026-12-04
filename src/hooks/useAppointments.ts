@@ -70,11 +70,25 @@ function createAppointmentOps() {
     const clinicId = getCurrentClinicId()
     if (!clinicId) throw new Error('Inicie sesión para modificar la agenda.')
 
+    const rescheduled =
+      String(existing.startTime || '') !== String(input.startTime || '') ||
+      String(existing.endTime || '') !== String(input.endTime || '')
+
     await db.appointments.update(id, {
       ...input,
       status: existing.status,
       clinicId,
       updatedAt: new Date().toISOString(),
+      // Al reasignar: limpia respuesta WhatsApp y timestamps de recordatorio.
+      ...(rescheduled
+        ? {
+            confirmedByPatient: false,
+            whatsappResponseStatus: null,
+            whatsappResponseAt: null,
+            reminder48hSentAt: null,
+            reminder24hSentAt: null,
+          }
+        : {}),
     })
     await syncCitasToLocalStorage()
     await pushAgendaBestEffort()

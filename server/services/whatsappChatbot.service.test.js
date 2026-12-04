@@ -6,6 +6,9 @@ import {
   BTN_HORARIOS,
   BTN_NO_CONTACTAR,
   BTN_PRECIOS,
+  BTN_REAGENDAR,
+  RESCHEDULE_ACK_MESSAGE,
+  isRescheduleRequestInbound,
   mainMenuInteractive,
 } from './whatsappChatbot.service.js'
 import { canOpenChatbotSession, shouldDebitChatbotSession } from './whatsappRemindersLogic.js'
@@ -18,9 +21,20 @@ test('menú híbrido expone Agendar / Horarios / Precios', () => {
   assert.ok(menu.body.text.includes('Clínica Demo'))
 })
 
-test('payloads de confirmación y opt-out están estables', () => {
+test('payloads de confirmación y opt-out quedan estables', () => {
   assert.equal(BTN_CONFIRMAR_CITA, 'CONFIRMAR_CITA')
   assert.equal(BTN_NO_CONTACTAR, 'NO_CONTACTAR')
+  assert.equal(BTN_REAGENDAR, 'NECESITO_REAGENDAR')
+})
+
+test('detecta Necesito reagendar por botón o texto sin confundir con Agendar', () => {
+  assert.equal(isRescheduleRequestInbound('NECESITO_REAGENDAR', ''), true)
+  assert.equal(isRescheduleRequestInbound('Necesito reagendar', ''), true)
+  assert.equal(isRescheduleRequestInbound('', 'Necesito reagendar'), true)
+  assert.equal(isRescheduleRequestInbound('', 'Quiero reprogramar la cita'), true)
+  assert.equal(isRescheduleRequestInbound(BTN_AGENDAR, 'Agendar cita'), false)
+  assert.equal(isRescheduleRequestInbound('', 'Horarios y ubicación'), false)
+  assert.match(RESCHEDULE_ACK_MESSAGE, /pronto nos comunicaremos/i)
 })
 
 test('ventana chatbot: no descuenta si window_expires_at > now', () => {

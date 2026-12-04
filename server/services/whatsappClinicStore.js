@@ -27,6 +27,10 @@ const TOKEN_STATUS_MIGRATION = join(
   DIR,
   '../db/migrations/20261201010000_whatsapp_token_status.sql',
 )
+const WHATSAPP_RESPONSE_MIGRATION = join(
+  DIR,
+  '../db/migrations/20261204120000_appointments_whatsapp_response.sql',
+)
 
 const NO_SHOW_STATUSES = new Set([
   'active',
@@ -137,6 +141,23 @@ export async function ensureWhatsappClinicSchema() {
       )
       await client.query(
         `ALTER TABLE appointments ADD COLUMN IF NOT EXISTS patient_sync_id TEXT`,
+      )
+      try {
+        const responseSql = await readFile(WHATSAPP_RESPONSE_MIGRATION, 'utf8')
+        for (const statement of splitSqlStatements(responseSql)) {
+          await client.query(statement)
+        }
+      } catch (error) {
+        console.warn(
+          '[WhatsAppClinic] Migración whatsapp_response por archivo omitida; fallback ALTER:',
+          error instanceof Error ? error.message : error,
+        )
+      }
+      await client.query(
+        `ALTER TABLE appointments ADD COLUMN IF NOT EXISTS whatsapp_response_status VARCHAR(32)`,
+      )
+      await client.query(
+        `ALTER TABLE appointments ADD COLUMN IF NOT EXISTS whatsapp_response_at TIMESTAMP WITH TIME ZONE`,
       )
     }).catch((error) => {
       schemaReady = null

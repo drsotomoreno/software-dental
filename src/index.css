@@ -159,7 +159,7 @@
     @apply bg-black text-white;
   }
 
-  /* Gris pastel muy claro. Marca el almuerzo sin impedir usar la casilla. */
+  /* Gris pastel. Solo casillas libres: la cita va en una capa superior. */
   .agenda-lunch-slot {
     background-color: #f3f4f6;
   }
@@ -186,6 +186,10 @@
 
   .agenda-btn-reasignar {
     @apply border border-amber-200 bg-amber-50 text-amber-800 hover:bg-amber-100;
+  }
+
+  .agenda-btn-reasignar--urgent {
+    @apply border-orange-500 bg-orange-500 text-white shadow-md ring-2 ring-orange-300 hover:bg-orange-600 hover:border-orange-600;
   }
 
   .agenda-context-menu {
