@@ -18,14 +18,33 @@ export interface SuperadminTenant {
   lastSyncAt: string | null
   /** Cuenta maestra. No es un cobro y no se suspende desde este panel. */
   platformOwner?: boolean
+  /** Celular E.164 (dígitos) para wa.me / Cloud API plataforma. */
+  whatsappContactPhone?: string | null
+  whatsappRemindersBalance?: number
+  whatsappChatbotBalance?: number
+  /** ok | expired | platform | null */
+  whatsappTokenStatus?: string | null
+  /** Token Meta propio de la clínica vencido (401/190); envíos usan plataforma. */
+  whatsappOwnTokenExpired?: boolean
+  whatsappTokenErrorAt?: string | null
+  whatsappUsesPlatformSender?: boolean
+  clinicUuid?: string | null
 }
 
 export interface ServiceStatus {
-  id: 'muv' | 'dian' | 'googleDrive'
+  id: 'muv' | 'dian' | 'googleDrive' | 'whatsapp'
   label: string
   status: ServiceHealth
   detail: string
   simulated: boolean
+  meta?: {
+    phoneNumberIdConfigured: boolean
+    wabaIdConfigured: boolean
+    accessTokenConfigured: boolean
+    phoneNumberId: string | null
+    wabaId: string | null
+    graphVersion: string
+  }
 }
 
 export interface DashboardMetrics {
@@ -76,6 +95,22 @@ export interface MinsaludPingResult {
   event: IntegrationLogEvent
 }
 
+export interface WhatsappMetaPingResult {
+  ok: boolean
+  configured: boolean
+  health: ServiceHealth
+  httpStatus: number
+  code: number | null
+  latencyMs: number
+  phoneNumberId: string | null
+  wabaId: string | null
+  displayPhoneNumber: string | null
+  verifiedName: string | null
+  graphVersion: string
+  message: string
+  event: IntegrationLogEvent
+}
+
 export interface SubscriptionRow {
   id: string
   clinicName: string
@@ -102,6 +137,11 @@ export interface SystemSettings {
   dianSoftwareId: string
   dianConfigured: boolean
   googleDriveConfigured: boolean
+  whatsappConfigured?: boolean
+  whatsappPhoneNumberIdConfigured?: boolean
+  whatsappWabaIdConfigured?: boolean
+  whatsappAccessTokenConfigured?: boolean
+  whatsappGraphVersion?: string
   ripsCron: string
 }
 

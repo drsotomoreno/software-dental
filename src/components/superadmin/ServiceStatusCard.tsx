@@ -1,5 +1,5 @@
 import type { ReactNode } from 'react'
-import { Cloud, FileCheck2, RadioTower } from 'lucide-react'
+import { Cloud, FileCheck2, MessageCircle, RadioTower } from 'lucide-react'
 import type { ServiceStatus } from '@/types/superadmin'
 
 const STATUS_LABEL = {
@@ -20,6 +20,7 @@ const ICONS = {
   muv: RadioTower,
   dian: FileCheck2,
   googleDrive: Cloud,
+  whatsapp: MessageCircle,
 } as const
 
 export function ServiceStatusCard({
@@ -29,7 +30,7 @@ export function ServiceStatusCard({
   service: ServiceStatus
   action?: ReactNode
 }) {
-  const Icon = ICONS[service.id]
+  const Icon = ICONS[service.id] || Cloud
   return (
     <article className="flex flex-col rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
       <div className="flex items-start justify-between gap-3">
@@ -46,6 +47,22 @@ export function ServiceStatusCard({
         </span>
       </div>
       <p className="mt-3 text-sm leading-relaxed text-slate-600">{service.detail}</p>
+      {service.id === 'whatsapp' && service.meta ? (
+        <ul className="mt-3 space-y-1 text-xs text-slate-500">
+          <li>
+            Phone Number ID:{' '}
+            {service.meta.phoneNumberIdConfigured
+              ? service.meta.phoneNumberId || 'configurado'
+              : 'no configurado'}
+          </li>
+          <li>WABA ID: {service.meta.wabaIdConfigured ? service.meta.wabaId || 'configurado' : 'no configurado'}</li>
+          <li>
+            Access Token:{' '}
+            {service.meta.accessTokenConfigured ? 'configurado (oculto)' : 'no configurado'}
+          </li>
+          <li>Graph: {service.meta.graphVersion}</li>
+        </ul>
+      ) : null}
       {action ? <div className="mt-4">{action}</div> : null}
     </article>
   )

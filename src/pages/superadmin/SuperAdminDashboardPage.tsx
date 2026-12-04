@@ -11,9 +11,10 @@ import {
   fetchInfrastructure,
   forceGlobalOfflineSync,
   pingMinsaludEndpoint,
+  pingWhatsappMetaApi,
   verifyDianCredentials,
 } from '@/services/superadminApi'
-import type { ServiceStatus } from '@/types/superadmin'
+import type { ServiceHealth, ServiceStatus } from '@/types/superadmin'
 
 const cop = new Intl.NumberFormat('es-CO', {
   style: 'currency',
@@ -36,6 +37,9 @@ export function SuperAdminDashboardPage() {
   const [pingNotice, setPingNotice] = useState('')
   const [checkingDian, setCheckingDian] = useState(false)
   const [dianNotice, setDianNotice] = useState('')
+  const [checkingWhatsapp, setCheckingWhatsapp] = useState(false)
+  const [whatsappNotice, setWhatsappNotice] = useState('')
+  const [whatsappHealth, setWhatsappHealth] = useState<ServiceHealth | null>(null)
 
   async function handleGlobalSync() {
     setSyncing(true)
@@ -77,6 +81,28 @@ export function SuperAdminDashboardPage() {
     }
   }
 
+  async function handleWhatsappCheck() {
+    setCheckingWhatsapp(true)
+    setWhatsappNotice('')
+    try {
+      const result = await pingWhatsappMetaApi()
+      setWhatsappHealth(result.health)
+      setWhatsappNotice(result.message)
+    } catch (cause) {
+      setWhatsappHealth('caido')
+      setWhatsappNotice(
+        cause instanceof Error ? cause.message : 'No se pudo verificar la API de Meta.',
+      )
+    } finally {
+      setCheckingWhatsapp(false)
+    }
+  }
+
+  function serviceForDisplay(service: ServiceStatus): ServiceStatus {
+    if (service.id !== 'whatsapp' || !whatsappHealth) return service
+    return { ...service, status: whatsappHealth }
+  }
+
   function serviceAction(service: ServiceStatus) {
     if (service.id === 'muv') {
       return (
@@ -100,6 +126,33 @@ export function SuperAdminDashboardPage() {
             {checkingDian ? 'Verificando...' : 'Verificar Credenciales DIAN'}
           </button>
           {dianNotice ? <p className="text-xs leading-relaxed text-slate-500">{dianNotice}</p> : null}
+        </div>
+      )
+    }
+    if (service.id === 'whatsapp') {
+      return (
+        <div className="space-y-2">
+          <button
+            type="button"
+            className={outlineButtonClass}
+            disabled={checkingWhatsapp}
+            onClick={() => void handleWhatsappCheck()}
+          >
+            {checkingWhatsapp ? 'Verificando Meta...' : 'Verificar API de Meta'}
+          </button>
+          {whatsappNotice ? (
+            <p
+              className={`text-xs leading-relaxed ${
+                whatsappHealth === 'operativo'
+                  ? 'text-emerald-700'
+                  : whatsappHealth === 'caido'
+                    ? 'text-red-700'
+                    : 'text-slate-500'
+              }`}
+            >
+              {whatsappNotice}
+            </p>
+          ) : null}
         </div>
       )
     }
@@ -193,12 +246,16 @@ export function SuperAdminDashboardPage() {
             <h2 id="services-heading" className="mb-3 text-base font-semibold text-slate-900">
               Estado de los servicios API
             </h2>
-            <div className="grid grid-cols-1 gap-4 lg:grid-cols-3">
+            <div className="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-4">
               {metrics.data.services.map((service) =>
                 service.id === 'googleDrive' ? (
                   <GoogleDriveConnectionCard key={service.id} />
                 ) : (
-                  <ServiceStatusCard key={service.id} service={service} action={serviceAction(service)} />
+                  <ServiceStatusCard
+                    key={service.id}
+                    service={serviceForDisplay(service)}
+                    action={serviceAction(service)}
+                  />
                 ),
               )}
             </div>

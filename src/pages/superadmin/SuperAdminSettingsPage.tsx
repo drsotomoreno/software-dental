@@ -35,6 +35,20 @@ export function SuperAdminSettingsPage() {
           <Row label="Software DIAN" value={data.dianSoftwareId} />
           <Row label="Clave técnica DIAN" value={data.dianConfigured ? 'Configurada' : 'Pendiente'} />
           <Row label="Google Drive API" value={data.googleDriveConfigured ? 'Conectada' : 'Sin conexión'} />
+          <Row
+            label="WhatsApp Cloud API (Meta)"
+            value={data.whatsappConfigured ? 'Variables presentes' : 'Pendiente'}
+          />
+          <Row
+            label="Meta Phone Number ID"
+            value={data.whatsappPhoneNumberIdConfigured ? 'Configurado' : 'Pendiente'}
+          />
+          <Row label="Meta WABA ID" value={data.whatsappWabaIdConfigured ? 'Configurado' : 'Pendiente'} />
+          <Row
+            label="Meta Access Token"
+            value={data.whatsappAccessTokenConfigured ? 'Configurado (oculto)' : 'Pendiente'}
+          />
+          <Row label="Meta Graph" value={data.whatsappGraphVersion || '—'} />
           <Row label="Cron RIPS mensual" value={data.ripsCron} />
         </dl>
       ) : null}

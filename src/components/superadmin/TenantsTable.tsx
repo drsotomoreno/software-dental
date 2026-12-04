@@ -30,12 +30,14 @@ export function TenantsTable({
   return (
     <div className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm">
       <div className="overflow-x-auto">
-        <table className="min-w-[1120px] w-full text-left text-sm">
+        <table className="min-w-[1280px] w-full text-left text-sm">
           <thead className="bg-slate-50 text-xs uppercase tracking-wide text-slate-500">
             <tr>
               <th className="px-4 py-3 font-semibold">Nombre de la Clínica</th>
               <th className="px-4 py-3 font-semibold">Odontólogo Titular</th>
               <th className="px-4 py-3 font-semibold">Correo electrónico</th>
+              <th className="px-4 py-3 font-semibold">WhatsApp</th>
+              <th className="px-4 py-3 font-semibold">Créditos WA</th>
               <th className="px-4 py-3 font-semibold">Código REPS</th>
               <th className="px-4 py-3 font-semibold">Registro ReTHUS</th>
               <th className="px-4 py-3 font-semibold">Plan de Suscripción</th>
@@ -57,6 +59,22 @@ export function TenantsTable({
                   </td>
                   <td className="px-4 py-3 text-slate-700">{tenant.ownerName}</td>
                   <td className="px-4 py-3 text-slate-700">{tenant.email || '—'}</td>
+                  <td className="px-4 py-3 font-mono text-xs text-slate-700">
+                    <span className="block">{tenant.whatsappContactPhone || '—'}</span>
+                    {tenant.whatsappOwnTokenExpired ? (
+                      <span className="mt-1 inline-flex rounded-full bg-amber-50 px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-amber-800">
+                        Token propio vencido
+                      </span>
+                    ) : tenant.whatsappUsesPlatformSender ? (
+                      <span className="mt-1 inline-flex rounded-full bg-sky-50 px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-sky-800">
+                        Línea plataforma
+                      </span>
+                    ) : null}
+                  </td>
+                  <td className="px-4 py-3 text-xs text-slate-700">
+                    <span className="block">Rec: {tenant.whatsappRemindersBalance ?? 0}</span>
+                    <span className="block text-slate-500">Chat: {tenant.whatsappChatbotBalance ?? 0}</span>
+                  </td>
                   <td className="px-4 py-3 font-mono text-xs text-slate-700">
                     {tenant.repsCode || '—'}
                   </td>

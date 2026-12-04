@@ -9,6 +9,7 @@ import type {
   SystemSettings,
   TenantMutationResult,
   TenantStatus,
+  WhatsappMetaPingResult,
 } from '@/types/superadmin'
 
 export class SuperAdminApiError extends Error {
@@ -93,6 +94,17 @@ export function verifyDianCredentials() {
     '/dian/credentials',
     { method: 'POST', body: '{}' },
   )
+}
+
+export function pingWhatsappMetaApi() {
+  return request<WhatsappMetaPingResult>('/ping/whatsapp', { method: 'POST', body: '{}' })
+}
+
+export function updateTenantWhatsappContact(id: string, contactPhone: string) {
+  return request<TenantMutationResult>(`/tenants/${encodeURIComponent(id)}/whatsapp`, {
+    method: 'PATCH',
+    body: JSON.stringify({ whatsapp_contact_phone: contactPhone }),
+  })
 }
 
 export function fetchSubscriptions() {
