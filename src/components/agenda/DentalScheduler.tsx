@@ -3,6 +3,7 @@ import { useEffect, useMemo, useState } from 'react'
 import type { Appointment, ScheduleColumn } from '@/types/appointment'
 import type { ScheduleBlock } from '@/types/scheduleBlock'
 import {
+  appointmentOverlapsSlot,
   generateTimeSlots,
   getAppointmentPosition,
   isLunchHourSlot,
@@ -179,7 +180,17 @@ export function DentalScheduler({
                 const blocked = isSlotBlocked(date, slot, col.id, blocks)
                 const selection = { columnId: col.id, date, startTime: slot }
                 const selected = selectedKeys?.has(slotKey(selection)) ?? false
-                const lunch = isLunchHourSlot(slot)
+                const covered = appointments.some(
+                  (appointment) =>
+                    appointment.columnId === col.id &&
+                    appointmentOverlapsSlot(
+                      appointment.startTime,
+                      appointment.endTime,
+                      date,
+                      slot,
+                    ),
+                )
+                const lunch = isLunchHourSlot(slot) && !covered
                 const appointmentNote = appointments.find(
                   (appointment) =>
                     appointment.columnId === col.id &&
@@ -195,6 +206,7 @@ export function DentalScheduler({
                     blocked={blocked}
                     blockMode={blockMode}
                     lunch={lunch}
+                    covered={covered}
                     selected={selected}
                     selectionMode={selectionMode}
                     top={`${(timeSlots.indexOf(slot) / totalSlots) * 100}%`}
@@ -233,7 +245,7 @@ export function DentalScheduler({
                 return (
                   <div
                     key={apt.id}
-                    className="pointer-events-none absolute w-full"
+                    className="pointer-events-none absolute z-[15] w-full"
                     style={{ top: pos.top, height: pos.height }}
                   >
                     <div

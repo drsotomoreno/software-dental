@@ -12,6 +12,7 @@ import type { Appointment, ScheduleColumn } from '@/types/appointment'
 import type { ScheduleBlock } from '@/types/scheduleBlock'
 import type { SlotSelection } from './CreateAppointmentModal'
 import {
+  appointmentOverlapsSlot,
   generateTimeSlots,
   getAppointmentPosition,
   isLunchHourSlot,
@@ -280,7 +281,15 @@ export function AgendaMonthView({
                       const blocked = isSlotBlocked(day, slot, column.id, blocks)
                       const selection = { columnId: column.id, date: day, startTime: slot }
                       const selected = selectedKeys?.has(slotKey(selection)) ?? false
-                      const lunch = isLunchHourSlot(slot)
+                      const covered = dayColumnAppointments.some((appointment) =>
+                        appointmentOverlapsSlot(
+                          appointment.startTime,
+                          appointment.endTime,
+                          day,
+                          slot,
+                        ),
+                      )
+                      const lunch = isLunchHourSlot(slot) && !covered
                       const appointmentNote = dayColumnAppointments.find(
                         (appointment) =>
                           appointment.startTime.slice(11, 16) <= slot &&
@@ -295,6 +304,7 @@ export function AgendaMonthView({
                           blocked={blocked}
                           blockMode={blockMode}
                           lunch={lunch}
+                          covered={covered}
                           selected={selected}
                           selectionMode={selectionMode}
                           top={`${(slotIndex / totalSlots) * 100}%`}
@@ -332,7 +342,7 @@ export function AgendaMonthView({
                       return (
                         <div
                           key={apt.id}
-                          className="pointer-events-none absolute z-20 w-full px-0.5"
+                          className="pointer-events-none absolute z-[15] w-full px-0.5"
                           style={{ top: pos.top, height: pos.height }}
                         >
                           <div

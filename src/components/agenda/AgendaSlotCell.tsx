@@ -4,6 +4,8 @@ interface AgendaSlotCellProps {
   blocked: boolean
   blockMode: boolean
   lunch?: boolean
+  /** Hay una cita en esta casilla: el fondo de almuerzo o de selección no puede taparla. */
+  covered?: boolean
   selected: boolean
   selectionMode: boolean
   top: string
@@ -20,6 +22,7 @@ export function AgendaSlotCell({
   blocked,
   blockMode,
   lunch = false,
+  covered = false,
   selected,
   selectionMode,
   top,
@@ -39,21 +42,23 @@ export function AgendaSlotCell({
       aria-label={ariaLabel}
       onClick={onClick}
       onContextMenu={onContextMenu}
-      className={`absolute w-full border-b border-black transition ${
-        selectionMode ? 'z-40 touch-none' : ''
+      className={`absolute z-0 w-full border-b border-black transition ${
+        selectionMode ? 'touch-none' : ''
       } ${
-        selectionMode
-          ? `cursor-cell hover:bg-sky-100/80 ${lunch && !blocked && !selected ? 'agenda-lunch-slot' : ''}`
-          : blocked
-            ? 'cursor-not-allowed bg-black/5'
-            : lunch
-              ? blockMode
-                ? 'agenda-lunch-slot hover:bg-black/10'
-                : 'agenda-lunch-slot hover:bg-dental-50/60'
-              : blockMode
-                ? 'hover:bg-black/10'
-                : 'hover:bg-dental-50/60'
-      } ${selected ? 'agenda-slot-selected' : ''}`}
+        covered
+          ? 'bg-transparent'
+          : selectionMode
+            ? `cursor-cell hover:bg-sky-100/80 ${lunch && !blocked && !selected ? 'agenda-lunch-slot' : ''}`
+            : blocked
+              ? 'cursor-not-allowed bg-black/5'
+              : lunch
+                ? blockMode
+                  ? 'agenda-lunch-slot hover:bg-black/10'
+                  : 'agenda-lunch-slot hover:bg-dental-50/60'
+                : blockMode
+                  ? 'hover:bg-black/10'
+                  : 'hover:bg-dental-50/60'
+      } ${selected && !covered ? 'agenda-slot-selected' : ''}`}
       style={{ top, height }}
     >
       {note && (
@@ -83,7 +88,7 @@ export function AgendaSlotSelectionHighlight({
     return (
       <div
         key={time}
-        className="agenda-slot-selected pointer-events-none absolute z-30 w-full"
+        className="agenda-slot-selected pointer-events-none absolute z-[8] w-full"
         style={{
           top: `${(index / totalSlots) * 100}%`,
           height: `${(1 / totalSlots) * 100}%`,

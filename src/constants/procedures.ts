@@ -199,6 +199,29 @@ export function timeToMinutes(time: string): number {
   return h * 60 + m
 }
 
+/** Hora de reloj HH:mm dentro de un ISO local (`2026-12-05T12:30:00`). */
+export function clockFromDateTime(value: string): string {
+  const match = String(value || '').match(/T(\d{2}:\d{2})/)
+  if (match) return match[1]
+  const fallback = String(value || '').slice(11, 16)
+  return /^\d{2}:\d{2}$/.test(fallback) ? fallback : ''
+}
+
+/** La cita ocupa esa casilla de 30 min (incluye 12:00–14:00). */
+export function appointmentOverlapsSlot(
+  startTime: string,
+  endTime: string,
+  date: string,
+  slot: string,
+): boolean {
+  if (String(startTime || '').slice(0, 10) !== date) return false
+  const start = timeToMinutes(clockFromDateTime(startTime))
+  const end = timeToMinutes(clockFromDateTime(endTime))
+  const slotStart = timeToMinutes(slot)
+  if (![start, end, slotStart].every((n) => Number.isFinite(n))) return false
+  return slotStart >= start && slotStart < end
+}
+
 /** Franja habitual de almuerzo: 12:00 inclusive hasta 14:00 exclusive. */
 export const LUNCH_START_MINUTES = 12 * 60
 export const LUNCH_END_MINUTES = 14 * 60
@@ -219,8 +242,8 @@ export function getAppointmentPosition(startTime: string, endTime: string) {
   const dayEnd = SCHEDULER_END_HOUR * 60
   const total = dayEnd - dayStart
 
-  const start = timeToMinutes(startTime.slice(11, 16))
-  const end = timeToMinutes(endTime.slice(11, 16))
+  const start = timeToMinutes(clockFromDateTime(startTime))
+  const end = timeToMinutes(clockFromDateTime(endTime))
 
   const top = ((start - dayStart) / total) * 100
   const height = ((end - start) / total) * 100
