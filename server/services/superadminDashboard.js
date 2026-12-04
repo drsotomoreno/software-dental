@@ -9,8 +9,25 @@ import { config, DATABASE_URL, hasMinsaludCredentials } from '../config.js'
 import { hasSubscriptionPaymentProof, isMasterAccessEmail } from '../../shared/clinicalAccess.js'
 import { clinicSyncAliasIds } from '../../shared/clinicalSyncScope.js'
 import { PAID_PLAN_IDS, PAID_PLANS, planDisplayName } from '../../shared/subscriptionPlans.js'
-import { readDurableJson, withPgClient } from './durableStore.js'
+import { readDurableJson, writeDurableJson, withPgClient } from './durableStore.js'
 import { clinicaUuidFromCanonical } from './clinicPatientMirror.js'
+import {
+  getPlatformMetaConfigStatus,
+  verifyPlatformMetaApi,
+} from './metaWhatsappClient.js'
+import {
+  bindClinicWhatsappContactPhone,
+  ensureWhatsappClinicSchema,
+  normalizeClinicContactPhone,
+} from './whatsappClinicStore.js'
+import {
+  archiveMasterDuplicateUsers,
+  isArchivedSubscriptionUser,
+  pickCanonicalMasterUser,
+  remapSessionsToCanonicalMaster,
+  MASTER_CANONICAL_CLINIC_ID,
+  MASTER_CANONICAL_USER_ID,
+} from './masterAccountUnify.js'
 
 const USERS_FILE = join(config.dataDir, 'subscription-users.json')
 
@@ -41,6 +58,17 @@ UPDATE usuarios
 SET estado = $2
 WHERE clinica_id = $1::uuid
   AND is_superadmin = FALSE
+`
+
+const SQL_WHATSAPP_BALANCES = `
+SELECT id::text AS id,
+       whatsapp_contact_phone,
+       whatsapp_token_status,
+       whatsapp_token_error_at,
+       whatsapp_connected,
+       COALESCE(reminders_balance, 0)::int AS reminders_balance,
+       COALESCE(chatbot_sessions_balance, 0)::int AS chatbot_sessions_balance
+FROM clinicas
 `
 
 const FIXTURE_TENANTS = [
@@ -219,13 +247,22 @@ function clinicaIdsFor(user) {
 
 /**
  * La cuenta maestra siempre entra, con su titular, REPS y ReTHUS.
+ * Una sola fila por email maestro (duplicados archived/merged se omiten).
  * El resto solo si el titular compró un plan.
  */
 export function tenantsFromAccounts(users) {
+  const activeUsers = (Array.isArray(users) ? users : []).filter(
+    (user) => !isArchivedSubscriptionUser(user),
+  )
+  const canonicalMaster = pickCanonicalMasterUser(activeUsers)
   const rows = []
-  for (const user of Array.isArray(users) ? users : []) {
+  for (const user of activeUsers) {
     const master = isMasterAccessEmail(user?.email)
-    if (!master && !purchasedSubscription(user)) continue
+    if (master) {
+      if (!canonicalMaster || String(user.id) !== String(canonicalMaster.id)) continue
+    } else if (!purchasedSubscription(user)) {
+      continue
+    }
     if (!isClinicOwnerAccount(user)) continue
     const planId = String(user.plan ?? '').trim().toLowerCase()
     const status = tenantStatusOf(user)
@@ -242,6 +279,14 @@ export function tenantsFromAccounts(users) {
       mrrCop: master || status !== 'activa' ? 0 : planPriceCop(planId),
       lastSyncAt: null,
       platformOwner: master,
+      whatsappContactPhone: null,
+      whatsappRemindersBalance: 0,
+      whatsappChatbotBalance: 0,
+      whatsappTokenStatus: null,
+      whatsappOwnTokenExpired: false,
+      whatsappTokenErrorAt: null,
+      whatsappUsesPlatformSender: false,
+      clinicUuid: master ? MASTER_CANONICAL_CLINIC_ID : null,
     })
   }
   rows.sort((left, right) => {
@@ -254,7 +299,21 @@ export function tenantsFromAccounts(users) {
 async function loadSubscriptionAccounts() {
   try {
     const parsed = await readDurableJson(USERS_FILE, null)
-    return Array.isArray(parsed?.users) ? parsed.users : null
+    if (!parsed || !Array.isArray(parsed.users)) return null
+    const unified = archiveMasterDuplicateUsers(parsed.users)
+    const remapped = remapSessionsToCanonicalMaster(
+      parsed.sessions,
+      unified.archivedIds,
+      unified.canonicalId || MASTER_CANONICAL_USER_ID,
+    )
+    if (unified.changed || remapped.changed) {
+      await writeDurableJson(USERS_FILE, {
+        ...parsed,
+        users: unified.users,
+        sessions: remapped.sessions,
+      })
+    }
+    return unified.users
   } catch (error) {
     warnOnce('cuentas', error)
     return null
@@ -268,14 +327,45 @@ async function resolveAccounts(deps) {
   return loadSubscriptionAccounts()
 }
 
-async function attachPatientCounts(tenants, accounts, query) {
+function clinicaTenantIndex(tenants, accounts) {
   const byId = new Map((Array.isArray(accounts) ? accounts : []).map((user) => [String(user.id), user]))
   const clinicaToTenant = new Map()
   for (const tenant of tenants) {
     const user = byId.get(tenant.id)
     if (!user) continue
-    for (const clinicaId of clinicaIdsFor(user)) clinicaToTenant.set(clinicaId, tenant)
+    if (tenant.platformOwner || isMasterAccessEmail(user.email)) {
+      // Anclar la cuenta maestra solo a la clínica canónica de créditos WA.
+      tenant.clinicUuid = MASTER_CANONICAL_CLINIC_ID
+      clinicaToTenant.set(MASTER_CANONICAL_CLINIC_ID, tenant)
+      continue
+    }
+    const ids = clinicaIdsFor(user)
+    if (ids[0]) tenant.clinicUuid = ids[0]
+    for (const clinicaId of ids) clinicaToTenant.set(clinicaId, tenant)
   }
+  return clinicaToTenant
+}
+
+function applyWhatsappRowToTenant(tenant, row) {
+  tenant.clinicUuid = String(row.id)
+  tenant.whatsappContactPhone =
+    normalizeClinicContactPhone(row.whatsapp_contact_phone) || null
+  tenant.whatsappRemindersBalance = Number(row.reminders_balance) || 0
+  tenant.whatsappChatbotBalance = Number(row.chatbot_sessions_balance) || 0
+  const tokenStatus = String(row.whatsapp_token_status || '')
+    .trim()
+    .toLowerCase()
+  tenant.whatsappOwnTokenExpired = tokenStatus === 'expired'
+  tenant.whatsappTokenStatus = tokenStatus || null
+  tenant.whatsappTokenErrorAt = row.whatsapp_token_error_at
+    ? new Date(row.whatsapp_token_error_at).toISOString()
+    : null
+  tenant.whatsappUsesPlatformSender =
+    tenant.whatsappOwnTokenExpired || row.whatsapp_connected !== true
+}
+
+async function attachPatientCounts(tenants, accounts, query) {
+  const clinicaToTenant = clinicaTenantIndex(tenants, accounts)
   if (clinicaToTenant.size === 0) return
   try {
     const rows = await query(SQL_PATIENT_COUNTS, [])
@@ -289,14 +379,69 @@ async function attachPatientCounts(tenants, accounts, query) {
   }
 }
 
+async function attachWhatsappBalances(tenants, accounts, query) {
+  const clinicaToTenant = clinicaTenantIndex(tenants, accounts)
+  if (clinicaToTenant.size === 0) return
+  try {
+    await ensureWhatsappClinicSchema()
+  } catch (error) {
+    if (!isMissingRelation(error)) warnOnce('whatsapp-schema', error)
+  }
+  try {
+    const rows = await query(SQL_WHATSAPP_BALANCES, [])
+    const list = Array.isArray(rows) ? rows : []
+    const masterTenant = tenants.find((tenant) => tenant.platformOwner === true)
+    const canonicalWa = list.find((row) => String(row.id) === MASTER_CANONICAL_CLINIC_ID)
+
+    // Siempre anclar saldos WA del maestro a 9f65851e-… (sin sumar ni tocar espejo 309774e4).
+    if (masterTenant && canonicalWa) {
+      applyWhatsappRowToTenant(masterTenant, canonicalWa)
+    } else if (masterTenant) {
+      masterTenant.clinicUuid = MASTER_CANONICAL_CLINIC_ID
+    }
+
+    for (const row of list) {
+      const clinicId = String(row.id)
+      // No aplicar la fila espejo del user-id maestro ni sobrescribir el ancla canónica.
+      if (clinicId === MASTER_CANONICAL_CLINIC_ID) continue
+      if (clinicId === MASTER_CANONICAL_USER_ID) continue
+      const tenant = clinicaToTenant.get(clinicId)
+      if (!tenant || tenant.platformOwner) continue
+      applyWhatsappRowToTenant(tenant, row)
+    }
+  } catch (error) {
+    if (!isMissingRelation(error)) warnOnce('whatsapp-por-clinica', error)
+  }
+}
+
+function withWhatsappDefaults(tenant) {
+  return {
+    ...tenant,
+    whatsappContactPhone: tenant.whatsappContactPhone ?? null,
+    whatsappRemindersBalance: Number(tenant.whatsappRemindersBalance) || 0,
+    whatsappChatbotBalance: Number(tenant.whatsappChatbotBalance) || 0,
+    whatsappTokenStatus: tenant.whatsappTokenStatus ?? null,
+    whatsappOwnTokenExpired: tenant.whatsappOwnTokenExpired === true,
+    whatsappTokenErrorAt: tenant.whatsappTokenErrorAt ?? null,
+    whatsappUsesPlatformSender: tenant.whatsappUsesPlatformSender === true,
+    clinicUuid: tenant.clinicUuid ?? null,
+  }
+}
+
 export async function listTenants(deps = {}) {
   const accounts = await resolveAccounts(deps)
   if (accounts) {
-    const tenants = tenantsFromAccounts(accounts).map((tenant) => applyOverride(tenant))
+    const tenants = tenantsFromAccounts(accounts).map((tenant) =>
+      withWhatsappDefaults(applyOverride(tenant)),
+    )
     await attachPatientCounts(tenants, accounts, queryOf(deps))
+    await attachWhatsappBalances(tenants, accounts, queryOf(deps))
     return { source: 'postgres', tenants }
   }
-  return { source: 'fixture', tenants: fixtureTenants() }
+  return {
+    source: 'fixture',
+    tenants: fixtureTenants().map((tenant) => withWhatsappDefaults(tenant)),
+  }
 }
 
 async function findTenant(id, deps) {
@@ -358,6 +503,12 @@ function buildServices() {
     (process.env.GOOGLE_OAUTH_CLIENT_ID || process.env.GOOGLE_CLIENT_ID) &&
       (process.env.GOOGLE_OAUTH_CLIENT_SECRET || process.env.GOOGLE_CLIENT_SECRET),
   )
+  const meta = getPlatformMetaConfigStatus()
+  const metaBits = [
+    meta.phoneNumberIdConfigured ? 'Phone Number ID' : null,
+    meta.wabaIdConfigured ? 'WABA ID' : null,
+    meta.accessTokenConfigured ? 'Access Token' : null,
+  ].filter(Boolean)
   return [
     {
       id: 'muv',
@@ -385,6 +536,23 @@ function buildServices() {
         ? 'OAuth listo. Cada clínica conecta su propio Google Drive.'
         : 'La API de Google Drive todavía no está conectada.',
       simulated: !driveReady,
+    },
+    {
+      id: 'whatsapp',
+      label: 'WhatsApp Cloud API (Meta)',
+      status: meta.configured ? 'operativo' : 'pendiente',
+      detail: meta.configured
+        ? `Variables presentes (${metaBits.join(', ')}). Graph ${meta.graphVersion}. El token no se muestra. Use «Verificar API de Meta».`
+        : 'Faltan WHATSAPP_PHONE_NUMBER_ID y/o WHATSAPP_ACCESS_TOKEN en el .env del servidor.',
+      simulated: !meta.configured,
+      meta: {
+        phoneNumberIdConfigured: meta.phoneNumberIdConfigured,
+        wabaIdConfigured: meta.wabaIdConfigured,
+        accessTokenConfigured: meta.accessTokenConfigured,
+        phoneNumberId: meta.phoneNumberId,
+        wabaId: meta.wabaId,
+        graphVersion: meta.graphVersion,
+      },
     },
   ]
 }
@@ -614,7 +782,92 @@ export function verifyDianCredentials() {
   }
 }
 
+export async function pingWhatsappMeta(deps = {}) {
+  const result = await verifyPlatformMetaApi(deps)
+  return {
+    ok: result.ok,
+    configured: result.configured,
+    health: result.health,
+    httpStatus: result.httpStatus,
+    code: result.code,
+    latencyMs: result.latencyMs,
+    phoneNumberId: result.phoneNumberId,
+    wabaId: result.wabaId,
+    displayPhoneNumber: result.displayPhoneNumber,
+    verifiedName: result.verifiedName,
+    graphVersion: result.graphVersion,
+    message: result.message,
+    event: {
+      id: `wa-ping-${Date.now()}`,
+      at: new Date().toISOString(),
+      level: result.ok ? 'info' : 'error',
+      source: 'Sistema',
+      message: result.message,
+    },
+  }
+}
+
+/**
+ * SuperAdmin edita whatsapp_contact_phone de la clínica (E.164 dígitos).
+ */
+export async function updateTenantWhatsappContact(tenantId, contactPhone, deps = {}) {
+  const accounts = await resolveAccounts(deps)
+  const snapshot = await listTenants(deps)
+  const tenant = snapshot.tenants.find((item) => item.id === String(tenantId))
+  if (!tenant) {
+    return { ok: false, status: 404, error: 'Clínica no encontrada.' }
+  }
+
+  const phone = normalizeClinicContactPhone(contactPhone)
+  if (!phone) {
+    return {
+      ok: false,
+      status: 400,
+      error: 'Indique un celular válido (E.164). Ej. 3001234567 o 573001234567.',
+    }
+  }
+
+  let clinicUuid = tenant.clinicUuid
+  if (!clinicUuid && accounts) {
+    const user = accounts.find((item) => String(item.id) === String(tenantId))
+    if (user) clinicUuid = clinicaIdsFor(user)[0] || null
+  }
+  if (!clinicUuid) {
+    clinicUuid = String(tenantId)
+  }
+
+  const bound = await bindClinicWhatsappContactPhone(clinicUuid, phone, {
+    clinicName: tenant.clinicName,
+  })
+  if (!bound.ok && bound.skipped) {
+    return { ok: false, status: 400, error: bound.error || 'No se pudo guardar el teléfono.' }
+  }
+  if (!bound.ok) {
+    return {
+      ok: false,
+      status: 500,
+      error: bound.error || 'No se pudo guardar el teléfono de WhatsApp.',
+    }
+  }
+
+  const refreshed = await listTenants(deps)
+  const next =
+    refreshed.tenants.find((item) => item.id === String(tenantId)) ||
+    withWhatsappDefaults({
+      ...tenant,
+      whatsappContactPhone: phone,
+      clinicUuid,
+    })
+
+  return {
+    ok: true,
+    tenant: next,
+    message: `Teléfono WhatsApp guardado: ${phone}`,
+  }
+}
+
 export function getSystemSettings() {
+  const meta = getPlatformMetaConfigStatus()
   return {
     environment: config.nodeEnv,
     publicUrl: config.appPublicUrl,
@@ -627,6 +880,11 @@ export function getSystemSettings() {
       (process.env.GOOGLE_OAUTH_CLIENT_ID || process.env.GOOGLE_CLIENT_ID) &&
         (process.env.GOOGLE_OAUTH_CLIENT_SECRET || process.env.GOOGLE_CLIENT_SECRET),
     ),
+    whatsappConfigured: meta.configured,
+    whatsappPhoneNumberIdConfigured: meta.phoneNumberIdConfigured,
+    whatsappWabaIdConfigured: meta.wabaIdConfigured,
+    whatsappAccessTokenConfigured: meta.accessTokenConfigured,
+    whatsappGraphVersion: meta.graphVersion,
     ripsCron: '0 2 1 * * (America/Bogota)',
   }
 }

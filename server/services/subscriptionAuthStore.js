@@ -58,8 +58,24 @@ import {
 } from '../../shared/fiscalProfile.js'
 import { parseRepsCodeWithDane } from './repsDane.js'
 import { isLikelyJwt, signSessionToken, verifySessionToken } from '../utils/sessionJwt.js'
+import {
+  archiveMasterDuplicateUsers,
+  isArchivedSubscriptionUser,
+  pickCanonicalMasterUser,
+  remapSessionsToCanonicalMaster,
+  MASTER_CANONICAL_USER_ID,
+  MASTER_CANONICAL_CLINIC_ID,
+  MASTER_ARCHIVE_USER_IDS,
+} from './masterAccountUnify.js'
 
-
+export {
+  MASTER_CANONICAL_USER_ID,
+  MASTER_CANONICAL_CLINIC_ID,
+  MASTER_ARCHIVE_USER_IDS,
+  isArchivedSubscriptionUser,
+  pickCanonicalMasterUser,
+  archiveMasterDuplicateUsers,
+}
 
 const USERS_FILE = join(config.dataDir, 'subscription-users.json')
 
@@ -298,17 +314,28 @@ async function loadStore() {
     (user) => !deletedIds.has(String(user?.id || '')),
   )
   const users = rawUsers.map(migrateUser)
-  if (rawUsers.some((user, index) => accessPolicyChanged(user, users[index]))) {
+  const unified = archiveMasterDuplicateUsers(users)
+  const sessionsRaw = Array.isArray(parsed.sessions) ? parsed.sessions : []
+  const remapped = remapSessionsToCanonicalMaster(
+    sessionsRaw,
+    unified.archivedIds,
+    unified.canonicalId || MASTER_CANONICAL_USER_ID,
+  )
+  const shouldPersist =
+    unified.changed ||
+    remapped.changed ||
+    rawUsers.some((user, index) => accessPolicyChanged(user, users[index]))
+  if (shouldPersist) {
     await writeDurableJson(USERS_FILE, {
       ...parsed,
-      users,
-      sessions: Array.isArray(parsed.sessions) ? parsed.sessions : [],
+      users: unified.users,
+      sessions: remapped.sessions,
       passwordResets: Array.isArray(parsed.passwordResets) ? parsed.passwordResets : [],
       emailVerifications: Array.isArray(parsed.emailVerifications) ? parsed.emailVerifications : [],
     })
   }
   const sessionsByToken = new Map()
-  for (const session of Array.isArray(parsed.sessions) ? parsed.sessions : []) {
+  for (const session of remapped.sessions) {
     if (session?.token) sessionsByToken.set(session.token, session)
   }
   const deletedIdsForSessions = new Set(
@@ -327,13 +354,32 @@ async function loadStore() {
     ? parsed.emailVerifications
     : []
   return {
-    users: users.filter((user) => !deletedIds.has(String(user?.id || ''))),
+    users: unified.users.filter((user) => !deletedIds.has(String(user?.id || ''))),
     sessions: [...sessionsByToken.values()].filter(
       (session) => !deletedIds.has(String(session?.userId || '')),
     ),
     passwordResets,
     emailVerifications,
     deletedAccounts,
+  }
+}
+
+/** Aplica archivado de duplicados maestro y persiste (idempotente). */
+export async function ensureMasterAccountUnified() {
+  const store = await loadStore()
+  const activeMasters = store.users.filter(
+    (user) =>
+      normalizeEmail(user.email) === MASTER_EMAIL && !isArchivedSubscriptionUser(user),
+  )
+  const archivedMasters = store.users.filter(
+    (user) =>
+      normalizeEmail(user.email) === MASTER_EMAIL && isArchivedSubscriptionUser(user),
+  )
+  return {
+    ok: true,
+    canonicalId: pickCanonicalMasterUser(store.users)?.id || null,
+    activeMasterCount: activeMasters.length,
+    archivedMasterCount: archivedMasters.length,
   }
 }
 
@@ -1289,7 +1335,16 @@ export { RENEWAL_GRACE_DAYS, RENEWAL_REMINDER_DAYS_BEFORE }
 
 
 function findSuperAdminUser(store) {
-  return store.users.find((user) => normalizeEmail(user.email) === MASTER_EMAIL) || null
+  const canonical = pickCanonicalMasterUser(store.users)
+  if (canonical) return canonical
+  return (
+    store.users.find(
+      (user) =>
+        normalizeEmail(user.email) === MASTER_EMAIL && !isArchivedSubscriptionUser(user),
+    ) ||
+    store.users.find((user) => normalizeEmail(user.email) === MASTER_EMAIL) ||
+    null
+  )
 }
 
 function isRestorableMasterToken(token) {
@@ -2592,6 +2647,7 @@ export async function startRethusTrial({ token, documentNumber, rethusNumber, hi
 export async function listAllSubscriptionUsers() {
   const store = await loadStore()
   return store.users
+    .filter((user) => !isArchivedSubscriptionUser(user))
     .map((user) => {
       const refreshed = refreshPaymentStatus(user)
       const safe = sanitizeUser(refreshed)

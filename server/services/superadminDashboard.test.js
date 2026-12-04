@@ -20,6 +20,8 @@ test('el panel global exige token y soloSuperAdmin', () => {
   assert.ok(paths.includes('/tenants/:id/sync'))
   assert.ok(paths.includes('/logs'))
   assert.ok(paths.includes('/ping/minsalud'))
+  assert.ok(paths.includes('/ping/whatsapp'))
+  assert.ok(paths.includes('/tenants/:id/whatsapp'))
   assert.ok(paths.includes('/infrastructure'))
 })
 
@@ -194,6 +196,8 @@ test('las métricas cuentan inquilinos reales y no el MRR de demostración', asy
   assert.equal(metrics.mrrSimulated, false)
   assert.equal(metrics.mrrCop, 50000)
   assert.notEqual(metrics.mrrCop, fixtureMrrCop())
-  assert.equal(metrics.services.length, 3)
+  assert.equal(metrics.services.length, 4)
+  assert.ok(metrics.services.some((service) => service.id === 'whatsapp'))
+  assert.ok(metrics.services.some((service) => service.id === 'muv'))
   resetSuperadminOverrides()
 })

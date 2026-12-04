@@ -14,7 +14,9 @@ import {
   listSubscriptions,
   listTenants,
   pingMinsaludEndpoint,
+  pingWhatsappMeta,
   suspendTenant,
+  updateTenantWhatsappContact,
   verifyDianCredentials,
 } from '../services/superadminDashboard.js'
 
@@ -119,6 +121,37 @@ router.post('/dian/credentials', (_req, res) => {
 router.post('/ping/minsalud', async (_req, res, next) => {
   try {
     res.json(await pingMinsaludEndpoint())
+  } catch (error) {
+    next(error)
+  }
+})
+
+router.post('/ping/whatsapp', async (_req, res, next) => {
+  try {
+    const result = await pingWhatsappMeta()
+    res.json({ ok: true, ...result })
+  } catch (error) {
+    next(error)
+  }
+})
+
+router.patch('/tenants/:id/whatsapp', async (req, res, next) => {
+  try {
+    const body = req.body && typeof req.body === 'object' ? req.body : {}
+    const result = await updateTenantWhatsappContact(
+      req.params.id,
+      body.whatsapp_contact_phone ?? body.contactPhone ?? body.phone,
+    )
+    if (!result.ok) {
+      return res.status(result.status || 400).json({
+        ok: false,
+        error: result.error,
+      })
+    }
+    console.info(
+      `[superadmin] whatsapp contact clinic=${result.tenant?.id} actor=${req.user?.id ?? 'desconocido'}`,
+    )
+    res.json(result)
   } catch (error) {
     next(error)
   }
