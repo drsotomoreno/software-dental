@@ -5,18 +5,17 @@
  *
  *   PUBLIC_BASE_URL=http://127.0.0.1:3000 node scripts/smoke-clinical-sync-pull.cjs
  */
-const fs = require('node:fs')
 const path = require('node:path')
 const { pathToFileURL } = require('node:url')
 
 const MASTER_EMAIL = 'doctormauriciosoto@gmail.com'
 
 async function loadMasterPassword() {
-  const storePath = path.resolve(process.cwd(), 'server/services/subscriptionAuthStore.js')
-  const src = fs.readFileSync(storePath, 'utf8')
-  const m = src.match(/MASTER_PASSWORD = '([^']+)'/)
-  if (!m) throw new Error('MASTER_PASSWORD no encontrado')
-  return m[1]
+  const fromEnv = String(process.env.SUPERADMIN_PASSWORD || '').trim()
+  if (fromEnv) return fromEnv
+  throw new Error(
+    'SUPERADMIN_PASSWORD no configurado. Defínalo en el entorno del smoke/deploy (nunca en el código fuente).',
+  )
 }
 
 async function main() {

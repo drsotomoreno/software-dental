@@ -11,10 +11,8 @@ import {
   getEffectiveRole,
   getStoredApiAuth,
   isApiSuperAdmin,
-  grantMasterLocalSession,
-  isMasterCredentials,
+  isFabricatedMasterToken,
   mapApiUserToAuthUser,
-  restoreMasterApiSession,
   setStoredApiAuth,
   SUPERADMIN_EMAIL,
   validateApiSession,
@@ -80,19 +78,17 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       }
 
       if (apiAuth) {
-        let validation = await validateApiSession(apiAuth.token)
-        // Restaurar maestro solo si el correo almacenado YA es la cuenta maestra.
-        if (!validation.ok && isApiSuperAdmin(apiAuth.user)) {
-          const restored = await restoreMasterApiSession(apiAuth.user.email)
-          if (restored && isApiSuperAdmin(restored.user)) {
-            validation = {
-              ok: true as const,
-              user: restored.user,
-              expiresAt: null as unknown as string,
-              rol: 'superadmin' as const,
-            }
-            apiAuth = restored
-          }
+        if (isFabricatedMasterToken(apiAuth.token)) {
+          clearStoredApiAuth()
+          setUser(null)
+          return
+        }
+        const validation = await validateApiSession(apiAuth.token)
+        // Fail-closed: sin restauración local de God Mode. 401/sesión inválida → login.
+        if (!validation.ok && !validation.requiresPayment) {
+          clearStoredApiAuth()
+          setUser(null)
+          return
         }
         if (validation.ok) {
           // Rechazar respuesta de servidor que eleve a maestro sin serlo el cliente esperado.
@@ -272,7 +268,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     const normalizedEmail = isEmail ? raw.toLowerCase() : ''
     const documentNumber = isEmail ? '' : raw.replace(/\D/g, '')
     const passwordValue = password.trim()
-    const masterLogin = isMasterCredentials(normalizedEmail, passwordValue)
+    const masterEmailAttempt = normalizedEmail === SUPERADMIN_EMAIL
 
     if (!passwordValue || (!normalizedEmail && documentNumber.length < 6)) {
       return {
@@ -296,33 +292,26 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       })
       const payload = await response.json().catch(() => ({}))
 
-      if (masterLogin) {
-        if (!response.ok || !payload.token || !payload.user) {
-          return { ok: false as const, error: 'No se pudo autenticar al superadministrador.' }
-        }
-        // Solo aceptar sesión maestra si el servidor confirma el correo maestro.
-        if (!isApiSuperAdmin(payload.user)) {
-          return { ok: false as const, error: 'Credenciales de superadministrador rechazadas.' }
-        }
-        const granted = grantMasterLocalSession(payload.token)
-        const sessionUser = {
-          ...payload.user,
-          rol: 'superadmin' as const,
-          estado_pago: 'exento' as const,
-          email: SUPERADMIN_EMAIL,
-        }
-        return completeApiLogin(granted.token, sessionUser)
-      }
-
       if (
         response.ok &&
         payload.token &&
         payload.user &&
         (payload.success === true || payload.ok === true || payload.success === undefined)
       ) {
-        // Un login de clínica nunca puede devolver/activar God Mode.
-        if (isApiSuperAdmin(payload.user) || payload.user.rol === 'superadmin') {
+        if (isFabricatedMasterToken(payload.token)) {
           return { ok: false as const, error: 'Respuesta de sesión inválida. Intente de nuevo.' }
+        }
+        // God Mode solo si el servidor confirma la cuenta maestra tras login real.
+        if (isApiSuperAdmin(payload.user) || payload.user.rol === 'superadmin') {
+          if (!masterEmailAttempt || !isApiSuperAdmin(payload.user)) {
+            return { ok: false as const, error: 'Respuesta de sesión inválida. Intente de nuevo.' }
+          }
+          return completeApiLogin(payload.token, {
+            ...payload.user,
+            rol: 'superadmin' as const,
+            estado_pago: 'exento' as const,
+            email: SUPERADMIN_EMAIL,
+          })
         }
         return completeApiLogin(payload.token, payload.user)
       }
@@ -362,7 +351,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
     return {
       ok: false as const,
-      error: masterLogin
+      error: masterEmailAttempt
         ? 'No se pudo autenticar al superadministrador.'
         : 'No se pudo verificar la suscripción. Sin un plan pagado solo está disponible la prueba gratuita.',
     }

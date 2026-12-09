@@ -13,10 +13,8 @@ import {
 import { generateId } from '@/utils/crypto'
 import { getSessionExpiryDate, hashPassword, isSessionExpired, verifyPassword } from '@/utils/authCrypto'
 import {
-  SUPERADMIN_EMAIL,
   getEffectiveRole,
   getStoredApiAuth,
-  isMasterCredentials,
   mapApiUserToAuthUser,
 } from '@/services/apiAuthService'
 import { validateProfessionalDocumentNumber } from '@/utils/professionalDocument'
@@ -133,11 +131,6 @@ export async function refreshSession(sessionId: string): Promise<void> {
   })
 }
 
-function passwordMatchesMasterAccount(email: string, password: string): boolean {
-  const typed = String(password ?? '')
-  return isMasterCredentials(email, typed) || isMasterCredentials(email, typed.trim())
-}
-
 async function localPasswordMatches(userId: string, email: string, password: string): Promise<boolean> {
   const ids = [userId]
   const normalized = email.trim().toLowerCase()
@@ -165,9 +158,6 @@ export async function confirmUserPassword(
 ): Promise<boolean> {
   const apiAuth = getStoredApiAuth()
   const accountEmail = String(email || apiAuth?.user?.email || '')
-  const emails = [accountEmail, String(apiAuth?.user?.email || '')]
-  if (String(apiAuth?.user?.rol || '') === 'superadmin') emails.push(SUPERADMIN_EMAIL)
-  if (emails.some((value) => passwordMatchesMasterAccount(value, password))) return true
 
   if (apiAuth?.token) {
     const remote = await confirmOwnSessionPassword(password)

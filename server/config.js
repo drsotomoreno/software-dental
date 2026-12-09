@@ -126,7 +126,12 @@ export const config = {
   },
   superAdmin: {
     email: 'doctormauriciosoto@gmail.com',
-    password: 'Dragon1976%',
+    /** Solo desde entorno. Nunca hardcodear en el repo ni en el cliente. */
+    password: String(process.env.SUPERADMIN_PASSWORD ?? '').trim(),
+    /** SHA-256 hex opcional (alternativa a SUPERADMIN_PASSWORD en claro). */
+    passwordHash: String(process.env.SUPERADMIN_PASSWORD_HASH ?? '')
+      .trim()
+      .toLowerCase(),
     nombre: process.env.SUPERADMIN_NAME ?? 'Dr. Mauricio Soto',
   },
   /** Secreto HS256 para JWT de sesión de la app ({ id, clinica_id, is_superadmin, rol }). */
@@ -156,13 +161,24 @@ export const config = {
   /** Si está vacío, el webhook de mensajes entrantes no exige token. */
   evolutionWebhookSecret: process.env.EVOLUTION_WEBHOOK_SECRET || '',
   /**
-   * WhatsApp Cloud API (Meta) — legado OTP. Descartado por registro mercantil;
-   * el registro usa Click-to-Chat (whatsappClickToChat).
+   * WhatsApp Cloud API (Meta) — línea plataforma (respaldo multi-tenant).
+   * Si una clínica no trae phone_number_id / token propios, se envía con estas
+   * credenciales. Preferir WHATSAPP_* ; se aceptan alias META_* legado.
    */
   metaWhatsapp: {
-    graphVersion: process.env.META_GRAPH_API_VERSION || 'v21.0',
-    phoneNumberId: process.env.META_WHATSAPP_PHONE_NUMBER_ID || '',
-    accessToken: process.env.META_WHATSAPP_TOKEN || '',
+    graphVersion:
+      process.env.META_GRAPH_VERSION ||
+      process.env.META_GRAPH_API_VERSION ||
+      'v26.0',
+    phoneNumberId:
+      process.env.WHATSAPP_PHONE_NUMBER_ID ||
+      process.env.META_WHATSAPP_PHONE_NUMBER_ID ||
+      '',
+    wabaId: process.env.WHATSAPP_WABA_ID || process.env.META_WHATSAPP_WABA_ID || '',
+    accessToken:
+      process.env.WHATSAPP_ACCESS_TOKEN ||
+      process.env.META_WHATSAPP_TOKEN ||
+      '',
     templateName: process.env.META_WHATSAPP_OTP_TEMPLATE || 'otp_registro',
     templateLanguage: process.env.META_WHATSAPP_OTP_LANGUAGE || 'es',
     includeButton: process.env.META_WHATSAPP_OTP_BUTTON !== 'false',

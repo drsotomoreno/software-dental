@@ -86,105 +86,23 @@ export interface ApiSubscriptionUser {
 }
 
 export const SUPERADMIN_EMAIL = 'doctormauriciosoto@gmail.com'
-export const MASTER_PASSWORD = 'Dragon1976%'
 
-export function isMasterCredentials(email: string, password: string): boolean {
-  return String(email ?? '').trim().toLowerCase() === SUPERADMIN_EMAIL && password === MASTER_PASSWORD
+/** Tokens fabricados en el cliente; no son sesión firmada por el servidor. */
+export function isFabricatedMasterToken(token: string | null | undefined): boolean {
+  const value = String(token ?? '')
+  return (
+    value.startsWith('superadmin-local-') ||
+    value.startsWith('superadmin-session') ||
+    value === 'superadmin-master'
+  )
 }
 
 export function isApiSuperAdmin(user: ApiSubscriptionUser | null | undefined): boolean {
-  const email = String(user?.email ?? getStoredApiAuth()?.user?.email ?? '')
+  const email = String(user?.email ?? '')
     .trim()
     .toLowerCase()
   // God Mode solo por cuenta maestra. No confiar en rol local ni estado_pago.
   return email === SUPERADMIN_EMAIL
-}
-
-export function grantMasterLocalSession(token?: string): { token: string; user: ApiSubscriptionUser } {
-  const existing = getStoredApiAuth()?.user
-  const sessionToken = token || `superadmin-local-${Date.now()}`
-  const names = splitPersonName({
-    nombre: existing?.nombre || 'Dr. Mauricio Soto',
-    firstName: existing?.firstName,
-    lastName: existing?.lastName,
-  })
-  const user: ApiSubscriptionUser = {
-    ...existing,
-    id: existing?.id && !String(existing.id).startsWith('superadmin')
-      ? existing.id
-      : existing?.id || 'superadmin-session',
-    nombre: [names.firstName, names.lastName].filter(Boolean).join(' ') || existing?.nombre || 'Dr. Mauricio Soto',
-    firstName: names.firstName || existing?.firstName,
-    lastName: names.lastName || existing?.lastName,
-    email: SUPERADMIN_EMAIL,
-    rol: 'superadmin',
-    estado_pago: 'exento',
-    fecha_vencimiento: null,
-  }
-  setStoredApiAuth(sessionToken, user)
-  if (typeof document !== 'undefined') {
-    document.documentElement.dataset.superadmin = 'true'
-  }
-  return { token: sessionToken, user }
-}
-
-export async function restoreMasterApiSession(
-  emailHint?: string,
-): Promise<{ token: string; user: ApiSubscriptionUser } | null> {
-  const stored = getStoredApiAuth()
-  const email = String(emailHint || stored?.user?.email || '')
-    .trim()
-    .toLowerCase()
-  const master =
-    email === SUPERADMIN_EMAIL || (stored ? isApiSuperAdmin(stored.user) : false)
-  if (!master) return null
-
-  try {
-    const response = await fetch('/api/login', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
-      body: JSON.stringify({ email: SUPERADMIN_EMAIL, password: MASTER_PASSWORD }),
-    })
-    const payload = await response.json().catch(() => ({}))
-    if (response.ok && payload.token && payload.user) {
-      const user: ApiSubscriptionUser = {
-        ...(stored?.user ?? {}),
-        ...payload.user,
-        rol: 'superadmin',
-        estado_pago: 'exento',
-        email: SUPERADMIN_EMAIL,
-      }
-      setStoredApiAuth(payload.token, user)
-      return { token: payload.token, user }
-    }
-  } catch {
-    // El servidor puede estar reiniciando; se intenta reatar el token local.
-  }
-
-  const granted = grantMasterLocalSession(
-    stored?.token?.startsWith('superadmin-local-') ? stored.token : undefined,
-  )
-  try {
-    const response = await fetch('/api/sesion', {
-      headers: {
-        Accept: 'application/json',
-        Authorization: `Bearer ${granted.token}`,
-        'X-Client-Email': SUPERADMIN_EMAIL,
-        'X-Client-User-Id': granted.user.id,
-      },
-    })
-    if (response.ok) {
-      const payload = await response.json().catch(() => ({}))
-      if (payload.user) {
-        const user = payload.user as ApiSubscriptionUser
-        setStoredApiAuth(granted.token, user)
-        return { token: granted.token, user }
-      }
-    }
-  } catch {
-    // sin red
-  }
-  return granted
 }
 
 export function getStoredApiAuth():
@@ -195,6 +113,12 @@ export function getStoredApiAuth():
   const rawUser =
     localStorage.getItem(API_AUTH_USER_KEY) || localStorage.getItem(LEGACY_USER_KEY)
   if (!token || !rawUser) return null
+
+  // Fail-closed: desechar tokens locales de God Mode.
+  if (isFabricatedMasterToken(token)) {
+    clearStoredApiAuth()
+    return null
+  }
 
   try {
     const user = JSON.parse(rawUser) as ApiSubscriptionUser
@@ -236,6 +160,11 @@ export function clearStoredApiAuth(): void {
 }
 
 export async function validateApiSession(token: string) {
+  if (isFabricatedMasterToken(token)) {
+    clearStoredApiAuth()
+    return { ok: false as const, requiresPayment: false }
+  }
+
   const stored = getStoredApiAuth()
   const response = await fetch('/api/sesion', {
     headers: {
@@ -248,6 +177,11 @@ export async function validateApiSession(token: string) {
         : {}),
     },
   })
+
+  if (response.status === 401) {
+    clearStoredApiAuth()
+    return { ok: false as const, requiresPayment: false }
+  }
 
   if (response.status === 402) {
     const payload = await response.json().catch(() => ({}))
