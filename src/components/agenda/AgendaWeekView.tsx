@@ -40,11 +40,14 @@ interface AgendaWeekViewProps {
   blockMode?: boolean
   selectionMode?: boolean
   selectedKeys?: ReadonlySet<string>
+  pasteFocusKey?: string | null
   onAppointmentClick?: (appointment: Appointment) => void
   onAppointmentContextMenu?: (event: MouseEvent, appointment: Appointment) => void
   onSlotContextMenu?: (event: MouseEvent, selection: SlotSelection) => void
   onBlockClick?: (block: ScheduleBlock) => void
   onSlotPress?: (event: MouseEvent<HTMLButtonElement>, selection: SlotSelection) => void
+  onSlotDoubleClick?: (event: MouseEvent<HTMLButtonElement>, selection: SlotSelection) => void
+  onSlotPasteText?: (selection: SlotSelection) => void
   onColumnPointerDown?: (event: PointerEvent<HTMLElement>) => void
   onColumnContextMenu?: (event: MouseEvent<HTMLDivElement>) => void
   onBlockDay?: (date: string) => void
@@ -66,11 +69,14 @@ export function AgendaWeekView({
   blockMode = false,
   selectionMode = false,
   selectedKeys,
+  pasteFocusKey = null,
   onAppointmentClick,
   onAppointmentContextMenu,
   onSlotContextMenu,
   onBlockClick,
   onSlotPress,
+  onSlotDoubleClick,
+  onSlotPasteText,
   onColumnPointerDown,
   onColumnContextMenu,
   onBlockDay,
@@ -231,6 +237,7 @@ export function AgendaWeekView({
                         appointment.notes?.trim(),
                     )?.notes
                     const note = appointmentNote?.trim() || noteTextForSlot(slotNotes, selection)
+                    const marker = slotKey(selection)
                     return (
                       <AgendaSlotCell
                         key={slot}
@@ -239,19 +246,22 @@ export function AgendaWeekView({
                         lunch={lunch}
                         covered={covered}
                         selected={selected}
+                        pasteFocused={pasteFocusKey === marker}
                         selectionMode={selectionMode}
                         top={`${(timeSlots.indexOf(slot) / totalSlots) * 100}%`}
                         height={`${(1 / totalSlots) * 100}%`}
-                        slotMarker={slotKey(selection)}
+                        slotMarker={marker}
                         note={note}
                         ariaLabel={
                           selectionMode
                             ? `Seleccionar ${day} ${column.name} a las ${slot}`
                             : blocked
                               ? `Horario bloqueado ${day} ${column.name} ${slot}`
-                              : `Crear cita el ${day} en ${column.name} a las ${slot}`
+                              : `Seleccionar ${day} ${column.name} a las ${slot} (doble clic para nueva cita)`
                         }
                         onClick={(event) => onSlotPress?.(event, selection)}
+                        onDoubleClick={(event) => onSlotDoubleClick?.(event, selection)}
+                        onPasteText={onSlotPasteText ? () => onSlotPasteText(selection) : undefined}
                         onContextMenu={(event) => {
                           event.preventDefault()
                           event.stopPropagation()

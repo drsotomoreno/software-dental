@@ -50,6 +50,7 @@ interface AgendaMonthViewProps {
   blockMode?: boolean
   selectionMode?: boolean
   selectedKeys?: ReadonlySet<string>
+  pasteFocusKey?: string | null
   onDayClick: (date: string) => void
   onBlockDay?: (date: string) => void
   onAppointmentClick?: (appointment: Appointment) => void
@@ -57,6 +58,8 @@ interface AgendaMonthViewProps {
   onSlotContextMenu?: (event: MouseEvent, selection: SlotSelection) => void
   onBlockClick?: (block: ScheduleBlock) => void
   onSlotPress?: (event: MouseEvent<HTMLButtonElement>, selection: SlotSelection) => void
+  onSlotDoubleClick?: (event: MouseEvent<HTMLButtonElement>, selection: SlotSelection) => void
+  onSlotPasteText?: (selection: SlotSelection) => void
   onColumnPointerDown?: (event: PointerEvent<HTMLElement>) => void
   onColumnContextMenu?: (event: MouseEvent<HTMLDivElement>) => void
   onDayContextMenu?: (event: MouseEvent, date: string) => void
@@ -93,6 +96,7 @@ export function AgendaMonthView({
   blockMode = false,
   selectionMode = false,
   selectedKeys,
+  pasteFocusKey = null,
   onDayClick,
   onBlockDay,
   onAppointmentClick,
@@ -100,6 +104,8 @@ export function AgendaMonthView({
   onSlotContextMenu,
   onBlockClick,
   onSlotPress,
+  onSlotDoubleClick,
+  onSlotPasteText,
   onColumnPointerDown,
   onColumnContextMenu,
   onDayContextMenu,
@@ -298,6 +304,7 @@ export function AgendaMonthView({
                       )?.notes
                       const note =
                         appointmentNote?.trim() || noteTextForSlot(slotNotes, selection)
+                      const marker = slotKey(selection)
                       return (
                         <AgendaSlotCell
                           key={slot}
@@ -306,10 +313,11 @@ export function AgendaMonthView({
                           lunch={lunch}
                           covered={covered}
                           selected={selected}
+                          pasteFocused={pasteFocusKey === marker}
                           selectionMode={selectionMode}
                           top={`${(slotIndex / totalSlots) * 100}%`}
                           height={`${(1 / totalSlots) * 100}%`}
-                          slotMarker={slotKey(selection)}
+                          slotMarker={marker}
                           note={note}
                           ariaLabel={
                             selectionMode
@@ -318,9 +326,13 @@ export function AgendaMonthView({
                                 ? `Horario bloqueado ${day} ${column.name} ${slot}`
                                 : blockMode
                                   ? `Bloquear ${day} ${column.name} a las ${slot}`
-                                  : `Crear cita el ${day} en ${column.name} a las ${slot}`
+                                  : `Seleccionar ${day} ${column.name} a las ${slot} (doble clic para nueva cita)`
                           }
                           onClick={(event) => onSlotPress?.(event, selection)}
+                          onDoubleClick={(event) => onSlotDoubleClick?.(event, selection)}
+                          onPasteText={
+                            onSlotPasteText ? () => onSlotPasteText(selection) : undefined
+                          }
                           onContextMenu={(event) => {
                             event.preventDefault()
                             event.stopPropagation()

@@ -108,7 +108,11 @@ export function CreateAppointmentModal({
 
   useEffect(() => {
     if (!isOpen) return
-    setColumnId((current) => current || selection?.columnId || columns[0]?.id || '')
+    // Solo rellena silla vacía; nunca toca nombre/teléfono (heal de columns).
+    setColumnId((current) => {
+      if (current) return current
+      return selection?.columnId || columns[0]?.id || ''
+    })
   }, [isOpen, selection?.columnId, columns])
 
   const handleSelectPatient = (patient: (typeof patients)[number]) => {

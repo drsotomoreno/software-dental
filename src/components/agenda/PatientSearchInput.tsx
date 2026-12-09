@@ -1,10 +1,19 @@
-import { useEffect, useId, useMemo, useRef, useState, type KeyboardEvent } from 'react'
+import {
+  useEffect,
+  useId,
+  useMemo,
+  useRef,
+  useState,
+  type ClipboardEvent,
+  type KeyboardEvent,
+} from 'react'
 import type { Patient } from '@/types/patient'
 import {
   formatPatientLabel,
   formatPatientFullName,
   searchPatients,
 } from '@/hooks/usePatientsList'
+import { cleanPastedAppointmentText } from '@/utils/pasteAppointmentText'
 
 interface PatientSearchInputProps {
   patients: Patient[]
@@ -68,6 +77,19 @@ export function PatientSearchInput({
   const confirmManualEntry = () => {
     if (!allowManualEntry || !query.trim()) return
     onClearPatient()
+    setIsOpen(false)
+    setActiveIndex(-1)
+  }
+
+  const handlePaste = (event: ClipboardEvent<HTMLInputElement>) => {
+    const raw =
+      event.clipboardData.getData('text/plain') || event.clipboardData.getData('text') || ''
+    const cleaned = cleanPastedAppointmentText(raw)
+    if (!cleaned) return
+    // Sheets trae tabs/columnas: una sola línea en el nombre, sin exigir ficha.
+    event.preventDefault()
+    onQueryChange(cleaned)
+    if (selectedPatientId) onClearPatient()
     setIsOpen(false)
     setActiveIndex(-1)
   }
@@ -145,6 +167,7 @@ export function PatientSearchInput({
             setIsOpen(true)
             if (selectedPatientId) onClearPatient()
           }}
+          onPaste={handlePaste}
           onKeyDown={handleKeyDown}
         />
 

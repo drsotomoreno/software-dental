@@ -13,11 +13,14 @@ interface AgendaDayViewProps {
   blockMode?: boolean
   selectionMode?: boolean
   selectedKeys?: ReadonlySet<string>
+  pasteFocusKey?: string | null
   onAppointmentClick?: (appointment: Appointment) => void
   onAppointmentContextMenu?: (event: MouseEvent, appointment: Appointment) => void
   onSlotContextMenu?: (event: MouseEvent, selection: SlotSelection) => void
   onBlockClick?: (block: ScheduleBlock) => void
   onSlotPress?: (event: MouseEvent<HTMLButtonElement>, selection: SlotSelection) => void
+  onSlotDoubleClick?: (event: MouseEvent<HTMLButtonElement>, selection: SlotSelection) => void
+  onSlotPasteText?: (selection: SlotSelection) => void
   onColumnPointerDown?: (event: PointerEvent<HTMLElement>) => void
   onColumnContextMenu?: (event: MouseEvent<HTMLDivElement>) => void
   onColumnHeaderContextMenu?: (event: MouseEvent<HTMLDivElement>, column: ScheduleColumn) => void
@@ -32,11 +35,14 @@ export function AgendaDayView({
   blockMode = false,
   selectionMode = false,
   selectedKeys,
+  pasteFocusKey = null,
   onAppointmentClick,
   onAppointmentContextMenu,
   onSlotContextMenu,
   onBlockClick,
   onSlotPress,
+  onSlotDoubleClick,
+  onSlotPasteText,
   onColumnPointerDown,
   onColumnContextMenu,
   onColumnHeaderContextMenu,
@@ -61,11 +67,14 @@ export function AgendaDayView({
         blockMode={blockMode}
         selectionMode={selectionMode}
         selectedKeys={selectedKeys}
+        pasteFocusKey={pasteFocusKey}
         onAppointmentClick={onAppointmentClick}
         onAppointmentContextMenu={onAppointmentContextMenu}
         onSlotContextMenu={onSlotContextMenu}
         onBlockClick={onBlockClick}
         onSlotPress={onSlotPress}
+        onSlotDoubleClick={onSlotDoubleClick}
+        onSlotPasteText={onSlotPasteText}
         onColumnPointerDown={onColumnPointerDown}
         onColumnContextMenu={onColumnContextMenu}
         onColumnHeaderContextMenu={onColumnHeaderContextMenu}

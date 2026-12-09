@@ -71,8 +71,14 @@ import {
   singleContiguousRange,
   SLOT_DRAG_THRESHOLD_PX,
   slotFromClientPoint,
+  slotKey,
   type AgendaSlotRef,
 } from '@/utils/agendaSlotSelection'
+import {
+  buildWalkInFromPastedText,
+  cleanPastedAppointmentText,
+  isEditablePasteTarget,
+} from '@/utils/pasteAppointmentText'
 import { markAppointmentNoShow } from '@/utils/appointmentNoShow'
 import { useAuth } from '@/contexts/AuthContext'
 import { getCurrentClinicId } from '@/services/clinicalSyncState'
@@ -178,6 +184,10 @@ export function AgendaScheduler() {
   const [bulkSaving, setBulkSaving] = useState(false)
   const [bulkError, setBulkError] = useState('')
   const [slotSelection, setSlotSelection] = useState<SlotSelection | null>(null)
+  /** Casilla con foco de pegado (texto de Sheets → cita walk-in). */
+  const [pasteFocusSlot, setPasteFocusSlot] = useState<AgendaSlotRef | null>(null)
+  const pasteFocusSlotRef = useRef<AgendaSlotRef | null>(null)
+  pasteFocusSlotRef.current = pasteFocusSlot
   const [blockSelection, setBlockSelection] = useState<SlotSelection | null>(null)
   const [blockModalType, setBlockModalType] = useState<'full_day' | 'time_range'>('time_range')
   const [selectedAppointment, setSelectedAppointment] = useState<Appointment | null>(null)
@@ -433,7 +443,9 @@ export function AgendaScheduler() {
         label: 'Nueva cita',
         icon: '➕',
         onClick: () => {
-          setSlotSelection(range ?? clicked)
+          const target = range ?? clicked
+          setPasteFocusSlot(target)
+          setSlotSelection(target)
           setSelectedAppointment(null)
           setEditingAppointment(null)
           setModalOpen(true)
@@ -740,6 +752,45 @@ export function AgendaScheduler() {
     setModalOpen(true)
   }, [blocks, blockMode])
 
+  const openCreateModalForSlot = useCallback(
+    (selection: SlotSelection) => {
+      setPasteFocusSlot(selection)
+      handleSlotClick(selection)
+    },
+    [handleSlotClick],
+  )
+
+  const createWalkInFromText = useCallback(
+    async (slot: AgendaSlotRef, rawText: string) => {
+      if (isSlotBlocked(slot.date, slot.startTime, slot.columnId, blocks)) return false
+      const input = buildWalkInFromPastedText(slot, rawText)
+      if (!input) return false
+      await createAppointment(input)
+      renderCitas()
+      setPasteFocusSlot(slot)
+      return true
+    },
+    [blocks, createAppointment],
+  )
+
+  const handleSlotPasteText = useCallback(
+    (selection: SlotSelection) => {
+      setPasteFocusSlot(selection)
+      void (async () => {
+        try {
+          const raw = await navigator.clipboard.readText()
+          const ok = await createWalkInFromText(selection, raw)
+          if (!ok && !cleanPastedAppointmentText(raw)) {
+            console.warn('[agenda] Portapapeles vacío: no se creó la cita.')
+          }
+        } catch (error) {
+          console.warn('[agenda] No se pudo leer el portapapeles:', error)
+        }
+      })()
+    },
+    [createWalkInFromText],
+  )
+
   const selectedSlots = useMemo(() => {
     const slots: AgendaSlotRef[] = []
     for (const key of selectedKeys) {
@@ -782,13 +833,67 @@ export function AgendaScheduler() {
     clearSlotSelection()
   }, [clearSlotSelection])
 
+  useEffect(() => {
+    if (selectionMode) setPasteFocusSlot(null)
+  }, [selectionMode])
+
   const handleSlotPress = useCallback(
     (_event: MouseEvent<HTMLButtonElement>, slot: AgendaSlotRef) => {
       if (selectionModeRef.current) return
-      handleSlotClick(slot)
+      if (blockMode) {
+        handleSlotClick(slot)
+        return
+      }
+      setSelectedAppointment(null)
+      setSelectedBlock(null)
+      const current = pasteFocusSlotRef.current
+      const sameCell =
+        current &&
+        current.columnId === slot.columnId &&
+        current.date === slot.date &&
+        current.startTime === slot.startTime
+      // 1.er clic: foco para Ctrl/Cmd+V. 2.º clic en la misma casilla: modal.
+      if (sameCell) {
+        openCreateModalForSlot(slot)
+        return
+      }
+      setPasteFocusSlot(slot)
     },
-    [handleSlotClick],
+    [blockMode, handleSlotClick, openCreateModalForSlot],
   )
+
+  const handleSlotDoubleClick = useCallback(
+    (_event: MouseEvent<HTMLButtonElement>, slot: AgendaSlotRef) => {
+      if (selectionModeRef.current) return
+      openCreateModalForSlot(slot)
+    },
+    [openCreateModalForSlot],
+  )
+
+  useEffect(() => {
+    const onPaste = (event: ClipboardEvent) => {
+      if (modalOpen || blockModalOpen || chairNameEditor || slotAction) return
+      if (isEditablePasteTarget(event.target)) return
+      const slot = pasteFocusSlot
+      if (!slot) return
+      const raw =
+        event.clipboardData?.getData('text/plain') ||
+        event.clipboardData?.getData('text') ||
+        ''
+      if (!cleanPastedAppointmentText(raw)) return
+      event.preventDefault()
+      void createWalkInFromText(slot, raw)
+    }
+    window.addEventListener('paste', onPaste)
+    return () => window.removeEventListener('paste', onPaste)
+  }, [
+    modalOpen,
+    blockModalOpen,
+    chairNameEditor,
+    slotAction,
+    pasteFocusSlot,
+    createWalkInFromText,
+  ])
 
   const handleColumnPointerDown = useCallback((event: PointerEvent<HTMLElement>) => {
     if (event.button !== 0 && event.button !== 2) return
@@ -912,6 +1017,7 @@ export function AgendaScheduler() {
   useEffect(() => {
     setSelectedKeys(new Set())
     anchorRef.current = null
+    setPasteFocusSlot(null)
   }, [activeView, currentDate])
 
   const rewriteSlots = async (slots: AgendaSlotRef[], block: boolean, reason?: string) => {
@@ -1201,7 +1307,10 @@ export function AgendaScheduler() {
                 onBlockClick={setSelectedBlock}
                 selectionMode={selectionMode}
                 selectedKeys={selectedKeys}
+                pasteFocusKey={pasteFocusSlot ? slotKey(pasteFocusSlot) : null}
                 onSlotPress={handleSlotPress}
+                onSlotDoubleClick={handleSlotDoubleClick}
+                onSlotPasteText={handleSlotPasteText}
                 onColumnPointerDown={handleColumnPointerDown}
                 onColumnContextMenu={handleColumnContextMenu}
                 onColumnHeaderContextMenu={handleColumnHeaderContextMenu}
@@ -1226,7 +1335,10 @@ export function AgendaScheduler() {
                   onBlockClick={setSelectedBlock}
                   selectionMode={selectionMode}
                   selectedKeys={selectedKeys}
+                  pasteFocusKey={pasteFocusSlot ? slotKey(pasteFocusSlot) : null}
                   onSlotPress={handleSlotPress}
+                  onSlotDoubleClick={handleSlotDoubleClick}
+                  onSlotPasteText={handleSlotPasteText}
                   onColumnPointerDown={handleColumnPointerDown}
                   onColumnContextMenu={handleColumnContextMenu}
                   onBlockDay={openBlockDayModal}
@@ -1253,7 +1365,10 @@ export function AgendaScheduler() {
                   onBlockClick={setSelectedBlock}
                   selectionMode={selectionMode}
                   selectedKeys={selectedKeys}
+                  pasteFocusKey={pasteFocusSlot ? slotKey(pasteFocusSlot) : null}
                   onSlotPress={handleSlotPress}
+                  onSlotDoubleClick={handleSlotDoubleClick}
+                  onSlotPasteText={handleSlotPasteText}
                   onColumnPointerDown={handleColumnPointerDown}
                   onColumnContextMenu={handleColumnContextMenu}
                   onDayContextMenu={handleMonthDayContextMenu}
