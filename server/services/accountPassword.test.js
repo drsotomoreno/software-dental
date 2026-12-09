@@ -9,12 +9,21 @@ const {
   hashPasswordSha256,
   isFabricatedMasterToken,
   isMasterCredentials,
+  keepChosenPasswordHash,
 } = await import('./subscriptionAuthStore.js')
 
-test('la clave maestra de entorno sirve para firmar en la cuenta maestra', () => {
-  const account = { email: MASTER_EMAIL, passwordHash: hashPasswordSha256('otra-clave-local') }
+test('la clave elegida por la cuenta maestra es la que abre y firma', () => {
+  const chosen = 'clave-propia-del-maestro'
+  const account = { email: MASTER_EMAIL, passwordHash: hashPasswordSha256(chosen) }
+  assert.equal(accountPasswordMatches(account, chosen), true)
+  assert.equal(accountPasswordMatches(account, `${chosen} `), true)
+  assert.equal(accountPasswordMatches(account, process.env.SUPERADMIN_PASSWORD), false)
+})
+
+test('sin hash propio, la clave de entorno solo siembra el primer acceso', () => {
+  const account = { email: MASTER_EMAIL, passwordHash: '' }
   assert.equal(accountPasswordMatches(account, process.env.SUPERADMIN_PASSWORD), true)
-  assert.equal(accountPasswordMatches(account, `${process.env.SUPERADMIN_PASSWORD} `), true)
+  assert.equal(accountPasswordMatches(account, 'clave-incorrecta'), false)
 })
 
 test('otra cuenta no firma con la clave del titular', () => {
@@ -31,6 +40,14 @@ test('isMasterCredentials solo acepta correo maestro + secreto de entorno', () =
   assert.equal(isMasterCredentials(MASTER_EMAIL, process.env.SUPERADMIN_PASSWORD), true)
   assert.equal(isMasterCredentials('otro@clinica.co', process.env.SUPERADMIN_PASSWORD), false)
   assert.equal(isMasterCredentials(MASTER_EMAIL, 'clave-incorrecta'), false)
+})
+
+test('una clave ya guardada no se reemplaza por la del servidor', () => {
+  const chosen = hashPasswordSha256('clave-elegida-por-la-cuenta')
+  const seeded = hashPasswordSha256(process.env.SUPERADMIN_PASSWORD)
+  assert.equal(keepChosenPasswordHash(chosen, seeded), chosen)
+  assert.equal(keepChosenPasswordHash('', seeded), seeded)
+  assert.equal(keepChosenPasswordHash(undefined, seeded), seeded)
 })
 
 test('tokens fabricados en el cliente se rechazan', () => {

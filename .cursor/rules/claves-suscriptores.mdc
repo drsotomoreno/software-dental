@@ -1,0 +1,14 @@
+---
+description: Las contraseñas son secretas e individuales de cada suscriptor
+alwaysApply: true
+---
+
+# Claves de suscriptores
+
+Cada suscriptor tiene su propia contraseña. Es un secreto de esa cuenta. La cuenta maestra también.
+
+- No imprimir, pegar, citar ni repetir contraseñas en el chat, en logs, en commits, en el cliente ni en código fuente.
+- No reutilizar la clave de un suscriptor en otra cuenta, en pruebas, en seeds ni en ejemplos.
+- En diagnóstico, comprobar solo si la clave está configurada (sí/no y longitud). Nunca mostrar el valor.
+- Si hace falta una clave nueva, la elige el titular. No generarla y escribirla en la conversación.
+- El almacén guarda solo el hash. `SUPERADMIN_PASSWORD` vive únicamente en el `.env` del servidor.

@@ -1,6 +1,4 @@
-import { randomBytes } from 'node:crypto'
 import { Router } from 'express'
-import { config } from '../config.js'
 import { forgotPassword, resetPassword } from '../controllers/authPassword.controller.js'
 import {
   completeRegister,
@@ -29,12 +27,10 @@ import {
   createClinicUser,
   deleteClinicUser,
   ensureSuperAdmin,
-  isMasterCredentials,
   deleteSubscriptionUserByEmail,
   listAllSubscriptionUsers,
   listClinicUsers,
   loginSubscriptionUser,
-  issueMasterSessionToken,
   MASTER_EMAIL,
   rememberProfessionalDocument,
   resetClinicUserPassword,
@@ -50,28 +46,6 @@ import {
   verificarToken,
 } from '../middleware/tenantAuth.middleware.js'
 
-function masterUserPayload(user) {
-  const base = user
-    ? {
-        ...user,
-        id: user.id,
-        nombre: user.nombre ?? config.superAdmin.nombre,
-        email: MASTER_EMAIL,
-        rol: 'superadmin',
-        estado_pago: 'exento',
-        fecha_vencimiento: null,
-      }
-    : {
-        id: 'superadmin-master',
-        nombre: config.superAdmin.nombre,
-        email: MASTER_EMAIL,
-        rol: 'superadmin',
-        estado_pago: 'exento',
-        fecha_vencimiento: null,
-      }
-  return base
-}
-
 const router = Router()
 
 router.post('/registro', requestRegisterCode)
@@ -81,8 +55,18 @@ router.post('/login', async (req, res) => {
     await ensureSuperAdmin()
 
     const body = req.body && typeof req.body === 'object' ? req.body : {}
-    const email = String(body.email ?? '').trim().toLowerCase()
-    const documentNumber = String(body.documentNumber ?? body.documento ?? '').replace(/\D/g, '')
+    const rawIdentifier = String(
+      body.identifier ?? body.email ?? body.documento ?? body.cedula ?? body.documentNumber ?? '',
+    ).trim()
+    const looksLikeEmail = rawIdentifier.includes('@')
+    const email = looksLikeEmail
+      ? rawIdentifier.toLowerCase()
+      : String(body.email ?? '').trim().toLowerCase()
+    const documentNumber = looksLikeEmail
+      ? ''
+      : String(
+          body.documentNumber ?? body.documento ?? body.cedula ?? rawIdentifier,
+        ).replace(/\D/g, '')
     const password = String(body.password ?? '')
     const hasEmail = Boolean(email.includes('@') && email)
     const hasDocument = documentNumber.length >= 6
@@ -91,35 +75,7 @@ router.post('/login', async (req, res) => {
       return res.status(400).json({
         success: false,
         ok: false,
-        error: 'Indique su número de documento (cédula) o el correo del titular, y su contraseña.',
-      })
-    }
-
-    if (hasEmail && isMasterCredentials(email, password)) {
-      let result
-      try {
-        result = await loginSubscriptionUser({ email, documentNumber, password })
-      } catch (masterError) {
-        console.error('[Auth] Login maestro: store falló, se otorga sesión persistida de respaldo', masterError)
-        result = { ok: false }
-      }
-
-      if (!result?.ok || !result.token) {
-        result = await issueMasterSessionToken(result?.token)
-      }
-
-      const user = masterUserPayload(result.user)
-      const token = result.token
-
-      return res.json({
-        success: true,
-        ok: true,
-        token,
-        user,
-        rol: 'superadmin',
-        expiresAt: result.expiresAt ?? null,
-        unlimitedAccess: true,
-        requiresPayment: false,
+        error: 'Indique su correo electrónico o número de cédula, y su contraseña.',
       })
     }
 
