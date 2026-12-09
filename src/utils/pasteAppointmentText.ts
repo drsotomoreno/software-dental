@@ -17,6 +17,46 @@ export function cleanPastedAppointmentText(raw: string): string {
     .trim()
 }
 
+/**
+ * Destino de pegado: la selección visible (✓) manda sobre un foco anterior.
+ * Evita crear la cita a las 08:00 cuando el usuario marcó las 16:00.
+ */
+export function resolveAgendaPasteTarget(input: {
+  pasteFocus: AgendaSlotRef | null | undefined
+  selectedKeys: ReadonlySet<string> | Iterable<string>
+  parseSlotKey: (key: string) => AgendaSlotRef | null
+  singleContiguousRange: (
+    slots: AgendaSlotRef[],
+  ) => { columnId: string; date: string; startTime: string; endTime?: string } | null
+}): AgendaSlotRef | null {
+  const keys =
+    input.selectedKeys instanceof Set
+      ? input.selectedKeys
+      : new Set(input.selectedKeys)
+
+  if (keys.size > 0) {
+    if (keys.size === 1) {
+      const only = input.parseSlotKey([...keys][0]!)
+      if (only) return only
+    }
+    const slots: AgendaSlotRef[] = []
+    for (const key of keys) {
+      const slot = input.parseSlotKey(key)
+      if (slot) slots.push(slot)
+    }
+    const range = input.singleContiguousRange(slots)
+    if (range) {
+      return {
+        columnId: range.columnId,
+        date: range.date,
+        startTime: range.startTime,
+      }
+    }
+  }
+
+  return input.pasteFocus ?? null
+}
+
 export function buildWalkInFromPastedText(
   slot: AgendaSlotRef,
   rawText: string,
@@ -25,12 +65,17 @@ export function buildWalkInFromPastedText(
   if (!patientName) return null
 
   const startMin = timeToMinutes(slot.startTime)
+  if (!Number.isFinite(startMin)) return null
   const endTime = minutesToTime(startMin + SCHEDULER_SLOT_MINUTES)
+  const startTime = String(slot.startTime || '').slice(0, 5)
+  if (!/^\d{2}:\d{2}$/.test(startTime) || !/^\d{4}-\d{2}-\d{2}$/.test(slot.date)) {
+    return null
+  }
 
   return {
     patientName,
     procedureType: 'valoracion',
-    startTime: `${slot.date}T${slot.startTime}:00`,
+    startTime: `${slot.date}T${startTime}:00`,
     endTime: `${slot.date}T${endTime}:00`,
     columnId: slot.columnId,
   }

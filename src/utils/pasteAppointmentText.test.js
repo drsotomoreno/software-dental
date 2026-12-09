@@ -63,4 +63,15 @@ describe('pasteAppointmentText', () => {
       'resolvePasteTargetSlot debe ir antes de handlePasteCapture para evitar ReferenceError',
     )
   })
+
+  test('la selección visible (✓) gana al foco de pegado anterior', () => {
+    assert.match(src, /resolveAgendaPasteTarget/)
+    assert.match(scheduler, /resolveAgendaPasteTarget/)
+    const fnStart = src.indexOf('export function resolveAgendaPasteTarget')
+    const fnBody = src.slice(fnStart, fnStart + 1200)
+    const selectedBranch = fnBody.indexOf('if (keys.size > 0)')
+    const fallbackFocus = fnBody.indexOf('return input.pasteFocus')
+    assert.ok(selectedBranch >= 0 && fallbackFocus >= 0)
+    assert.ok(selectedBranch < fallbackFocus)
+  })
 })

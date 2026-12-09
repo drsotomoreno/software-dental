@@ -60,7 +60,7 @@ import { isActiveAppointment, isActiveScheduleColumn, type Appointment, type Sch
 import { planMissingScheduleColumnIds } from '@/utils/agendaMergeRules'
 import type { ScheduleBlock } from '@/types/scheduleBlock'
 import { findBlockAtSlot, isDayFullyBlocked, isSlotBlocked } from '@/utils/scheduleBlocks'
-import { generateTimeSlots } from '@/constants/procedures'
+import { generateTimeSlots, minutesToTime, timeToMinutes } from '@/constants/procedures'
 import {
   appointmentsCoveringSlots,
   mergeBlockInputs,
@@ -79,6 +79,7 @@ import {
   buildWalkInFromPastedText,
   cleanPastedAppointmentText,
   isEditablePasteTarget,
+  resolveAgendaPasteTarget,
 } from '@/utils/pasteAppointmentText'
 import { markAppointmentNoShow } from '@/utils/appointmentNoShow'
 import { useAuth } from '@/contexts/AuthContext'
@@ -797,7 +798,9 @@ export function AgendaScheduler() {
         await createAppointment(input)
         renderCitas()
         selectPasteFocusSlot(slot)
-        setPasteStatus(`Cita creada: ${input.patientName}`)
+        setPasteStatus(
+          `Cita creada: ${input.patientName} · ${slot.date} ${slot.startTime}–${minutesToTime(timeToMinutes(slot.startTime) + 30)}`,
+        )
         return true
       } catch (error) {
         const message =
@@ -813,23 +816,13 @@ export function AgendaScheduler() {
   )
 
   const resolvePasteTargetSlot = useCallback((): AgendaSlotRef | null => {
-    const focused = pasteFocusSlotRef.current
-    if (focused) return focused
-    if (selectedKeysRef.current.size === 1) {
-      return parseSlotKey([...selectedKeysRef.current][0])
-    }
-    const slots: AgendaSlotRef[] = []
-    for (const key of selectedKeysRef.current) {
-      const slot = parseSlotKey(key)
-      if (slot) slots.push(slot)
-    }
-    const range = singleContiguousRange(slots)
-    if (!range) return null
-    return {
-      columnId: range.columnId,
-      date: range.date,
-      startTime: range.startTime,
-    }
+    // La casilla con ✓ (selectedKeys) manda; el foco previo no puede “ganar” a las 08:00.
+    return resolveAgendaPasteTarget({
+      pasteFocus: pasteFocusSlotRef.current,
+      selectedKeys: selectedKeysRef.current,
+      parseSlotKey,
+      singleContiguousRange,
+    })
   }, [])
 
   const handleSlotPasteText = useCallback(
@@ -1060,7 +1053,12 @@ export function AgendaScheduler() {
         axes: slotAxesRef.current,
       })
       if (!keys) return false
-      setSelectedKeys(new Set(keys))
+      const next = new Set(keys)
+      selectedKeysRef.current = next
+      setSelectedKeys(next)
+      // Mantener destino de pegado alineado con la casilla marcada (✓).
+      pasteFocusSlotRef.current = target
+      setPasteFocusSlot(target)
       return true
     }
 
