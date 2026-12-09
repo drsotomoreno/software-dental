@@ -8,7 +8,6 @@
   const LEGACY_TOKEN_KEY = 'doctorseolabs_api_token'
   const LEGACY_USER_KEY = 'doctorseolabs_api_user'
   const MASTER_EMAIL = 'doctormauriciosoto@gmail.com'
-  const MASTER_PASSWORD = 'Dragon1976%'
 
   let pendingPaymentEmail = ''
 
@@ -35,10 +34,12 @@
     console.error(LOG, ...args)
   }
 
-  function isMasterCredentials(email, password) {
+  function isFabricatedMasterToken(token) {
+    const value = String(token || '')
     return (
-      String(email || '').trim().toLowerCase() === MASTER_EMAIL &&
-      String(password) === MASTER_PASSWORD
+      value.indexOf('superadmin-local-') === 0 ||
+      value.indexOf('superadmin-session') === 0 ||
+      value === 'superadmin-master'
     )
   }
 
@@ -496,18 +497,15 @@
         body: JSON.stringify({ email, password }),
       })
 
+      // God Mode solo si el servidor confirma la cuenta maestra (sin secreto en el cliente).
       const masterAccess =
-        isMasterCredentials(email, password) &&
-        (isSuperAdminUser(payload.user) || payload.unlimitedAccess === true)
+        String(email || '').trim().toLowerCase() === MASTER_EMAIL &&
+        response.ok &&
+        isLoginSuccess(payload) &&
+        isSuperAdminUser(payload.user) &&
+        !isFabricatedMasterToken(payload.token)
 
       if (masterAccess) {
-        if (!payload.token || !payload.user) {
-          showMessage(
-            'El servidor no entregó una sesión. La historia clínica no se abre sin token.',
-            'error',
-          )
-          return false
-        }
         localStorage.setItem(ROLE_KEY, 'superadmin')
         document.documentElement.dataset.superadmin = 'true'
         await activateSession(payload.token, {
@@ -579,8 +577,10 @@
   }
 
   async function validateSession(token, storedUser) {
-    if (String(token || '').indexOf('superadmin-local-') === 0) {
+    if (isFabricatedMasterToken(token)) {
       clearAuth()
+      lockApp()
+      showView(loginView)
       return false
     }
 
@@ -588,6 +588,15 @@
       const { response, payload } = await apiFetch('/api/sesion', {
         headers: { Authorization: 'Bearer ' + token },
       })
+
+      if (response.status === 401) {
+        clearAuth()
+        if (!isPublicPath()) {
+          lockApp()
+          showView(loginView)
+        }
+        return false
+      }
 
       if (response.ok && (payload.success === true || payload.ok === true || payload.user)) {
         if (!hasClinicalAccess(payload.user, payload)) {

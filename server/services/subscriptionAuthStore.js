@@ -92,12 +92,52 @@ function isLikelyEmail(value) {
 export const MASTER_EMAIL = 'doctormauriciosoto@gmail.com'
 /** Privilegios solo por este correo. Un SUPERADMIN_EMAIL de entorno no otorga acceso. */
 export const SUPERADMIN_EMAIL = MASTER_EMAIL
-export const MASTER_PASSWORD = 'Dragon1976%'
+
+function resolveMasterPasswordPlain() {
+  return String(process.env.SUPERADMIN_PASSWORD || config.superAdmin?.password || '').trim()
+}
+
+function resolveMasterPasswordHash() {
+  return String(process.env.SUPERADMIN_PASSWORD_HASH || config.superAdmin?.passwordHash || '')
+    .trim()
+    .toLowerCase()
+}
+
+/** Hash SHA-256 a persistir para la cuenta maestra (env plain o hash). Vacío si no hay secreto. */
+export function resolveMasterPasswordHashForStore() {
+  const plain = resolveMasterPasswordPlain()
+  if (plain) return hashPasswordSha256(plain)
+  const envHash = resolveMasterPasswordHash()
+  return envHash || ''
+}
 
 export function isMasterCredentials(email, password) {
   if (normalizeEmail(email) !== MASTER_EMAIL) return false
-  const pwd = String(password)
-  return pwd === MASTER_PASSWORD || hashPasswordSha256(pwd) === hashPasswordSha256(MASTER_PASSWORD)
+  const pwd = String(password ?? '')
+  if (!pwd) return false
+  const plain = resolveMasterPasswordPlain()
+  if (plain) {
+    for (const value of passwordVariants(pwd)) {
+      if (value === plain || hashPasswordSha256(value) === hashPasswordSha256(plain)) return true
+    }
+  }
+  const envHash = resolveMasterPasswordHash()
+  if (envHash) {
+    for (const value of passwordVariants(pwd)) {
+      if (hashPasswordSha256(value).toLowerCase() === envHash) return true
+    }
+  }
+  return false
+}
+
+/** Tokens fabricados en el cliente; nunca son sesión firmada por el servidor. */
+export function isFabricatedMasterToken(token) {
+  const value = String(token ?? '')
+  return (
+    value.startsWith('superadmin-local-') ||
+    value.startsWith('superadmin-session') ||
+    value === 'superadmin-master'
+  )
 }
 
 
@@ -563,13 +603,21 @@ export async function ensureSuperAdmin() {
 
   const now = new Date().toISOString()
 
-  const passwordHash = hashPasswordSha256(MASTER_PASSWORD)
+  const passwordHash = resolveMasterPasswordHashForStore()
+  if (!passwordHash) {
+    console.error(
+      '[Auth] SUPERADMIN_PASSWORD / SUPERADMIN_PASSWORD_HASH no configurado. La cuenta maestra no se puede sembrar ni rotar.',
+    )
+  }
 
   const existingIndex = store.users.findIndex((user) => normalizeEmail(user.email) === email)
 
 
 
   if (existingIndex === -1) {
+    if (!passwordHash) {
+      return store
+    }
 
     store.users.push({
 
@@ -623,7 +671,8 @@ export async function ensureSuperAdmin() {
       email,
       rol: 'superadmin',
       estado_pago: 'exento',
-      passwordHash: existing.passwordHash || passwordHash,
+      // Solo sincroniza hash si hay secreto de entorno; nunca pisa con vacío.
+      passwordHash: passwordHash || existing.passwordHash,
       documentType,
       ...(documentNumber ? { documentNumber } : {}),
       updatedAt: now,
@@ -900,12 +949,20 @@ export async function loginSubscriptionUser({ email, documentNumber, password })
   }
 
   if (masterLogin && userIndex === -1) {
+    const masterHash = resolveMasterPasswordHashForStore()
+    if (!masterHash) {
+      return {
+        ok: false,
+        status: 503,
+        error: 'Cuenta maestra no configurada en el servidor (SUPERADMIN_PASSWORD).',
+      }
+    }
     const now = new Date().toISOString()
     const masterUser = {
       id: randomUUID(),
       nombre: config.superAdmin.nombre,
       email: MASTER_EMAIL,
-      passwordHash: hashPasswordSha256(MASTER_PASSWORD),
+      passwordHash: masterHash,
       rol: 'superadmin',
       estado_pago: 'exento',
       fecha_vencimiento: null,
@@ -1347,15 +1404,6 @@ function findSuperAdminUser(store) {
   )
 }
 
-function isRestorableMasterToken(token) {
-  const value = String(token ?? '')
-  return (
-    value.startsWith('superadmin-local-') ||
-    value.startsWith('superadmin-session') ||
-    value === 'superadmin-master'
-  )
-}
-
 function isPlaceholderUserId(userId) {
   const value = String(userId ?? '')
   return (
@@ -1420,7 +1468,8 @@ export async function resolveSubscriptionSession(token, hint = {}) {
 
   if (!token) return null
 
-
+  // Fail-closed: tokens fabricados en el cliente nunca elevan a God Mode.
+  if (isFabricatedMasterToken(token)) return null
 
   const store = await loadStore()
 
@@ -1430,7 +1479,7 @@ export async function resolveSubscriptionSession(token, hint = {}) {
       const claims = verifySessionToken(token)
       lookupToken = claims.sid || token
       if (claims.is_superadmin || isMasterAccountEmail(claims.email)) {
-        // God Mode: si el JWT es válido, reatachamos sesión aunque el sid no exista aún.
+        // God Mode solo con JWT firmado por el servidor.
         const master = findSuperAdminUser(store)
         if (master) {
           const session =
@@ -1455,23 +1504,11 @@ export async function resolveSubscriptionSession(token, hint = {}) {
     null
 
   if (!session) {
-    // Solo rehidratar Superadmin con tokens locales/JWT de maestro explícitos.
-    // Un hint de email/userId de clínica NUNCA adopta la cuenta maestra.
-    const mayRestoreMaster =
-      isRestorableMasterToken(token) ||
-      isPlaceholderUserId(hint.userId) ||
-      normalizeEmail(hint.email) === MASTER_EMAIL
-
+    // Nunca elevar a Superadmin por X-Client-Email, userId placeholder ni token local.
+    // Rehidratación solo para usuarios de clínica (no maestro).
     let user = null
-    if (mayRestoreMaster) {
-      await ensureSuperAdmin()
-      const refreshed = await loadStore()
-      store.users = refreshed.users
-      store.sessions = refreshed.sessions
-      user = findSuperAdminUser(store)
-    } else if (hint.userId) {
+    if (hint.userId && !isPlaceholderUserId(hint.userId)) {
       user = store.users.find((item) => item.id === hint.userId) || null
-      // Un id de cliente no puede apuntar al maestro por spoofing de cabeceras.
       if (user && isSuperAdminUser(user)) user = null
     }
     if (!user && hint.documentNumber && String(hint.documentNumber).replace(/\D/g, '').length >= 6) {

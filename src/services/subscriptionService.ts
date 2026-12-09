@@ -1,10 +1,7 @@
 import {
   getStoredApiAuth,
-  isApiSuperAdmin,
   mapApiUserToAuthUser,
-  restoreMasterApiSession,
   setStoredApiAuth,
-  SUPERADMIN_EMAIL,
   type ApiSubscriptionUser,
 } from '@/services/apiAuthService'
 import {
@@ -130,24 +127,8 @@ async function putOwnProfile(patch: Record<string, unknown>) {
   })
 }
 
-function shouldRestoreMasterSession(email?: string) {
-  const stored = getStoredApiAuth()
-  const value = String(email || stored?.user?.email || '')
-    .trim()
-    .toLowerCase()
-  return value === SUPERADMIN_EMAIL || isApiSuperAdmin(stored?.user)
-}
-
 export async function updateOwnProfile(patch: Record<string, unknown>) {
-  const email = String(patch.clientEmail || getStoredApiAuth()?.user?.email || '')
-  if (shouldRestoreMasterSession(email)) {
-    await restoreMasterApiSession(email)
-  }
-  let { response, payload } = await putOwnProfile(patch)
-  if (response.status === 401 || isSessionLostError(String(payload.error ?? ''))) {
-    await restoreMasterApiSession(email)
-    ;({ response, payload } = await putOwnProfile(patch))
-  }
+  const { response, payload } = await putOwnProfile(patch)
   if (response.status === 401 || isSessionLostError(String(payload.error ?? ''))) {
     return { ok: false as const, error: 'SESSION_UNAVAILABLE' }
   }
@@ -159,24 +140,17 @@ export async function updateOwnProfile(patch: Record<string, unknown>) {
 }
 
 export async function rememberOwnProfessionalDocument(documentNumber: string, documentType = 'CC') {
-  const email = String(getStoredApiAuth()?.user?.email || '')
-  if (shouldRestoreMasterSession(email)) {
-    await restoreMasterApiSession(email)
-  }
-  const send = () =>
-    authFetch('/api/profile/document', {
-      method: 'PUT',
-      body: JSON.stringify({
-        documentNumber,
-        documentType,
-        clientUserId: getStoredApiAuth()?.user?.id,
-        clientEmail: getStoredApiAuth()?.user?.email,
-      }),
-    })
-  let { response, payload } = await send()
+  const { response, payload } = await authFetch('/api/profile/document', {
+    method: 'PUT',
+    body: JSON.stringify({
+      documentNumber,
+      documentType,
+      clientUserId: getStoredApiAuth()?.user?.id,
+      clientEmail: getStoredApiAuth()?.user?.email,
+    }),
+  })
   if (response.status === 401 || isSessionLostError(String(payload.error ?? ''))) {
-    await restoreMasterApiSession(email)
-    ;({ response, payload } = await send())
+    return { ok: false as const, error: 'SESSION_UNAVAILABLE' }
   }
   if (!response.ok) {
     return { ok: false as const, error: String(payload.error || 'No se pudo guardar la cédula.') }
@@ -192,22 +166,13 @@ export async function confirmOwnSessionPassword(password: string): Promise<boole
   const auth = getStoredApiAuth()
   if (!auth?.token) return null
 
-  const email = String(auth.user?.email || '')
-  const send = () =>
-    authFetch('/api/profile/confirm-password', {
+  try {
+    const { response, payload } = await authFetch('/api/profile/confirm-password', {
       method: 'POST',
       body: JSON.stringify({ password: value }),
     })
-
-  try {
-    if (shouldRestoreMasterSession(email)) {
-      await restoreMasterApiSession(email)
-    }
-    let { response, payload } = await send()
     if (response.status === 401 || isSessionLostError(String(payload.error ?? ''))) {
-      const restored = await restoreMasterApiSession(email)
-      if (!restored) return null
-      ;({ response, payload } = await send())
+      return null
     }
     if (response.ok && payload.ok !== false) return true
     if (response.status === 400) return false

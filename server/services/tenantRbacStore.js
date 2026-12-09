@@ -105,7 +105,11 @@ export async function ensureMasterUsuarioRow() {
         [email],
       )
     }).catch(() => undefined)
-    const passwordHash = hashPasswordSha256(config.superAdmin?.password || '')
+    const plain = String(config.superAdmin?.password || '').trim()
+    const envHash = String(config.superAdmin?.passwordHash || '').trim().toLowerCase()
+    const passwordHash = plain
+      ? hashPasswordSha256(plain)
+      : envHash || null
     const nombre =
       String(config.superAdmin?.nombre || 'Dr. Elias Mauricio Soto Moreno').trim() ||
       'Dr. Elias Mauricio Soto Moreno'
@@ -124,7 +128,7 @@ export async function ensureMasterUsuarioRow() {
            clinica_id = NULL,
            nombre_completo = EXCLUDED.nombre_completo,
            password_hash = CASE
-             WHEN usuarios.password_hash IS NULL OR btrim(usuarios.password_hash) = ''
+             WHEN $3::text IS NOT NULL AND btrim($3::text) <> ''
                THEN EXCLUDED.password_hash
              ELSE usuarios.password_hash
            END,
