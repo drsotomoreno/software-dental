@@ -49,6 +49,7 @@ export function AgendaSlotCell({
       className="group/slot absolute z-0 w-full"
       style={{ top, height }}
       data-agenda-slot-wrap={slotMarker}
+      data-paste-focus={pasteFocused ? 'true' : 'false'}
     >
       <button
         type="button"
@@ -90,9 +91,13 @@ export function AgendaSlotCell({
         <button
           type="button"
           tabIndex={-1}
-          className="absolute right-0.5 top-0.5 z-[2] rounded border border-slate-300/80 bg-white/95 px-1 py-0.5 text-[9px] font-semibold leading-none text-slate-600 opacity-0 shadow-sm transition-opacity hover:border-slate-400 hover:text-slate-800 group-hover/slot:opacity-100 group-focus-within/slot:opacity-100"
-          title="Pegar texto como cita"
-          aria-label="Pegar texto como cita"
+          className={`absolute right-0.5 top-0.5 z-[2] rounded border border-slate-300/80 bg-white/95 px-1 py-0.5 text-[9px] font-semibold leading-none text-slate-600 shadow-sm transition-opacity hover:border-slate-400 hover:text-slate-800 ${
+            pasteFocused
+              ? 'opacity-100'
+              : 'opacity-0 group-hover/slot:opacity-100 group-focus-within/slot:opacity-100'
+          }`}
+          title="Pegar texto de hoja de cálculo como cita"
+          aria-label="Pegar texto de hoja de cálculo como cita"
           onClick={(event) => {
             event.preventDefault()
             event.stopPropagation()

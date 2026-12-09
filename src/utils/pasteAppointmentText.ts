@@ -44,8 +44,20 @@ export function isEditablePasteTarget(target: EventTarget | null): boolean {
       ? target
       : target.parentElement
   if (!el) return false
+  // El capturador de la agenda debe recibir Ctrl+V / paste (no ceder al nativo).
+  if (el.closest('[data-agenda-paste-capture]')) return false
   if (el.isContentEditable) return true
   const tag = el.tagName
   if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return true
   return Boolean(el.closest('input, textarea, select, [contenteditable="true"]'))
+}
+
+/** Simula una celda de Google Sheets (tabs / varias columnas). */
+export function simulateSpreadsheetCellText(
+  columns: string[],
+  options?: { withNewlines?: boolean },
+): string {
+  const line = columns.map((part) => String(part ?? '').trim()).filter(Boolean).join('\t')
+  if (options?.withNewlines) return `${line}\n`
+  return line
 }

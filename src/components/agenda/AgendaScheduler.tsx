@@ -4,6 +4,7 @@ import {
   useEffect,
   useCallback,
   useRef,
+  type ClipboardEvent as ReactClipboardEvent,
   type FormEvent,
   type MouseEvent,
   type PointerEvent,
@@ -188,6 +189,8 @@ export function AgendaScheduler() {
   const [pasteFocusSlot, setPasteFocusSlot] = useState<AgendaSlotRef | null>(null)
   const pasteFocusSlotRef = useRef<AgendaSlotRef | null>(null)
   pasteFocusSlotRef.current = pasteFocusSlot
+  const pasteCaptureRef = useRef<HTMLTextAreaElement | null>(null)
+  const [pasteStatus, setPasteStatus] = useState('')
   const [blockSelection, setBlockSelection] = useState<SlotSelection | null>(null)
   const [blockModalType, setBlockModalType] = useState<'full_day' | 'time_range'>('time_range')
   const [selectedAppointment, setSelectedAppointment] = useState<Appointment | null>(null)
@@ -754,41 +757,92 @@ export function AgendaScheduler() {
 
   const openCreateModalForSlot = useCallback(
     (selection: SlotSelection) => {
+      pasteFocusSlotRef.current = selection
       setPasteFocusSlot(selection)
       handleSlotClick(selection)
     },
     [handleSlotClick],
   )
 
+  const focusPasteCapture = useCallback(() => {
+    const node = pasteCaptureRef.current
+    if (!node || modalOpen) return
+    window.setTimeout(() => {
+      node.focus({ preventScroll: true })
+    }, 0)
+  }, [modalOpen])
+
+  const selectPasteFocusSlot = useCallback(
+    (slot: AgendaSlotRef) => {
+      pasteFocusSlotRef.current = slot
+      setPasteFocusSlot(slot)
+      setPasteStatus('Casilla lista: Ctrl+V (o Cmd+V) pega el texto de la hoja como cita.')
+      focusPasteCapture()
+    },
+    [focusPasteCapture],
+  )
+
   const createWalkInFromText = useCallback(
     async (slot: AgendaSlotRef, rawText: string) => {
-      if (isSlotBlocked(slot.date, slot.startTime, slot.columnId, blocks)) return false
+      if (isSlotBlocked(slot.date, slot.startTime, slot.columnId, blocks)) {
+        setPasteStatus('Ese horario está bloqueado; elija otra casilla.')
+        return false
+      }
       const input = buildWalkInFromPastedText(slot, rawText)
-      if (!input) return false
-      await createAppointment(input)
-      renderCitas()
-      setPasteFocusSlot(slot)
-      return true
+      if (!input) {
+        setPasteStatus('Portapapeles vacío o sin texto usable.')
+        return false
+      }
+      try {
+        await createAppointment(input)
+        renderCitas()
+        selectPasteFocusSlot(slot)
+        setPasteStatus(`Cita creada: ${input.patientName}`)
+        return true
+      } catch (error) {
+        const message =
+          error instanceof Error && error.message.trim()
+            ? error.message
+            : 'No se pudo guardar la cita pegada.'
+        setPasteStatus(message)
+        console.warn('[agenda] pegar texto:', error)
+        return false
+      }
     },
-    [blocks, createAppointment],
+    [blocks, createAppointment, selectPasteFocusSlot],
   )
 
   const handleSlotPasteText = useCallback(
     (selection: SlotSelection) => {
-      setPasteFocusSlot(selection)
+      selectPasteFocusSlot(selection)
       void (async () => {
         try {
           const raw = await navigator.clipboard.readText()
-          const ok = await createWalkInFromText(selection, raw)
-          if (!ok && !cleanPastedAppointmentText(raw)) {
-            console.warn('[agenda] Portapapeles vacío: no se creó la cita.')
-          }
+          await createWalkInFromText(selection, raw)
         } catch (error) {
+          setPasteStatus(
+            'No se pudo leer el portapapeles. Use Ctrl+V con la casilla seleccionada.',
+          )
           console.warn('[agenda] No se pudo leer el portapapeles:', error)
+          focusPasteCapture()
         }
       })()
     },
-    [createWalkInFromText],
+    [createWalkInFromText, focusPasteCapture, selectPasteFocusSlot],
+  )
+
+  const handlePasteCapture = useCallback(
+    (event: ReactClipboardEvent<HTMLTextAreaElement>) => {
+      const slot = pasteFocusSlotRef.current
+      if (!slot || modalOpen || blockModalOpen || chairNameEditor || slotAction) return
+      const raw =
+        event.clipboardData.getData('text/plain') || event.clipboardData.getData('text') || ''
+      if (!cleanPastedAppointmentText(raw)) return
+      event.preventDefault()
+      event.stopPropagation()
+      void createWalkInFromText(slot, raw)
+    },
+    [modalOpen, blockModalOpen, chairNameEditor, slotAction, createWalkInFromText],
   )
 
   const selectedSlots = useMemo(() => {
@@ -857,9 +911,9 @@ export function AgendaScheduler() {
         openCreateModalForSlot(slot)
         return
       }
-      setPasteFocusSlot(slot)
+      selectPasteFocusSlot(slot)
     },
-    [blockMode, handleSlotClick, openCreateModalForSlot],
+    [blockMode, handleSlotClick, openCreateModalForSlot, selectPasteFocusSlot],
   )
 
   const handleSlotDoubleClick = useCallback(
@@ -871,10 +925,22 @@ export function AgendaScheduler() {
   )
 
   useEffect(() => {
+    if (!pasteFocusSlot || modalOpen || blockModalOpen) return
+    focusPasteCapture()
+  }, [pasteFocusSlot, modalOpen, blockModalOpen, focusPasteCapture])
+
+  useEffect(() => {
     const onPaste = (event: ClipboardEvent) => {
       if (modalOpen || blockModalOpen || chairNameEditor || slotAction) return
+      // El textarea capturador maneja su propio onPaste (evita cita duplicada).
+      if (
+        event.target instanceof Element &&
+        event.target.closest('[data-agenda-paste-capture]')
+      ) {
+        return
+      }
       if (isEditablePasteTarget(event.target)) return
-      const slot = pasteFocusSlot
+      const slot = pasteFocusSlotRef.current
       if (!slot) return
       const raw =
         event.clipboardData?.getData('text/plain') ||
@@ -884,14 +950,44 @@ export function AgendaScheduler() {
       event.preventDefault()
       void createWalkInFromText(slot, raw)
     }
+
+    // En botones/document el evento `paste` a veces no dispara; Ctrl/Cmd+V sí.
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (!(event.ctrlKey || event.metaKey)) return
+      if (event.key.toLowerCase() !== 'v') return
+      if (event.altKey || event.shiftKey) return
+      if (modalOpen || blockModalOpen || chairNameEditor || slotAction) return
+      if (isEditablePasteTarget(event.target)) return
+      const slot = pasteFocusSlotRef.current
+      if (!slot) return
+      // Enfocar capturador para que el paste nativo traiga text/plain de Sheets.
+      if (pasteCaptureRef.current) {
+        pasteCaptureRef.current.focus({ preventScroll: true })
+        return
+      }
+      event.preventDefault()
+      void (async () => {
+        try {
+          const raw = await navigator.clipboard.readText()
+          await createWalkInFromText(slot, raw)
+        } catch (error) {
+          setPasteStatus('Seleccione la casilla y use Ctrl+V de nuevo, o el botón Pegar.')
+          console.warn('[agenda] Ctrl+V clipboard:', error)
+        }
+      })()
+    }
+
     window.addEventListener('paste', onPaste)
-    return () => window.removeEventListener('paste', onPaste)
+    window.addEventListener('keydown', onKeyDown)
+    return () => {
+      window.removeEventListener('paste', onPaste)
+      window.removeEventListener('keydown', onKeyDown)
+    }
   }, [
     modalOpen,
     blockModalOpen,
     chairNameEditor,
     slotAction,
-    pasteFocusSlot,
     createWalkInFromText,
   ])
 
@@ -1259,6 +1355,27 @@ export function AgendaScheduler() {
           >
             Cancelar
           </button>
+        </div>
+      )}
+
+      {/* Captura Ctrl/Cmd+V desde Sheets: el paste nativo no llega a botones de casilla. */}
+      <textarea
+        ref={pasteCaptureRef}
+        data-agenda-paste-capture="true"
+        className="sr-only"
+        aria-label="Pegar texto de hoja de cálculo como cita"
+        tabIndex={-1}
+        value=""
+        onChange={() => {}}
+        onPaste={handlePasteCapture}
+      />
+
+      {pasteStatus && (
+        <div
+          className="rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-xs text-slate-700"
+          role="status"
+        >
+          {pasteStatus}
         </div>
       )}
 
