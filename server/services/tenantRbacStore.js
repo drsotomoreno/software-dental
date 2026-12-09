@@ -128,7 +128,7 @@ export async function ensureMasterUsuarioRow() {
            clinica_id = NULL,
            nombre_completo = EXCLUDED.nombre_completo,
            password_hash = CASE
-             WHEN $3::text IS NOT NULL AND btrim($3::text) <> ''
+             WHEN usuarios.password_hash IS NULL OR btrim(usuarios.password_hash) = ''
                THEN EXCLUDED.password_hash
              ELSE usuarios.password_hash
            END,

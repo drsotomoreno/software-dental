@@ -111,6 +111,16 @@ export function resolveMasterPasswordHashForStore() {
   return envHash || ''
 }
 
+/**
+ * La clave guardada de la cuenta es la única vigente.
+ * El secreto de entorno solo siembra cuando todavía no hay hash.
+ */
+export function keepChosenPasswordHash(existingHash, seededHash) {
+  const existing = String(existingHash || '').trim()
+  if (existing) return existing
+  return String(seededHash || '').trim()
+}
+
 export function isMasterCredentials(email, password) {
   if (normalizeEmail(email) !== MASTER_EMAIL) return false
   const pwd = String(password ?? '')
@@ -187,10 +197,10 @@ function resolvedPasswordHash(storedHash, password) {
 /** La misma clave que abre la sesión sirve para firmar. */
 export function accountPasswordMatches(user, password) {
   if (!user) return false
-  for (const value of passwordVariants(password)) {
-    if (isMasterCredentials(user.email, value)) return true
-  }
-  return Boolean(resolvedPasswordHash(user.passwordHash, password))
+  if (resolvedPasswordHash(user.passwordHash, password)) return true
+  // El secreto de entorno solo abre la cuenta maestra si aún no tiene clave propia.
+  if (!user.passwordHash && isMasterCredentials(user.email, password)) return true
+  return false
 }
 
 const SEEDED_CLINIC_USERS = [
@@ -606,11 +616,12 @@ export async function ensureSuperAdmin() {
   const passwordHash = resolveMasterPasswordHashForStore()
   if (!passwordHash) {
     console.error(
-      '[Auth] SUPERADMIN_PASSWORD / SUPERADMIN_PASSWORD_HASH no configurado. La cuenta maestra no se puede sembrar ni rotar.',
+      '[Auth] SUPERADMIN_PASSWORD / SUPERADMIN_PASSWORD_HASH no configurado. La cuenta maestra no se puede sembrar si aún no tiene clave.',
     )
   }
 
   const existingIndex = store.users.findIndex((user) => normalizeEmail(user.email) === email)
+  let masterChanged = false
 
 
 
@@ -640,6 +651,7 @@ export async function ensureSuperAdmin() {
       updatedAt: now,
 
     })
+    masterChanged = true
 
   } else {
 
@@ -666,30 +678,42 @@ export async function ensureSuperAdmin() {
         )
       }
     }
-    store.users[existingIndex] = {
-      ...existing,
-      email,
-      rol: 'superadmin',
-      estado_pago: 'exento',
-      // Solo sincroniza hash si hay secreto de entorno; nunca pisa con vacío.
-      passwordHash: passwordHash || existing.passwordHash,
-      documentType,
-      ...(documentNumber ? { documentNumber } : {}),
-      updatedAt: now,
+    const nextHash = keepChosenPasswordHash(existing.passwordHash, passwordHash)
+    const nextDocument = documentNumber || existing.documentNumber
+    const changed =
+      existing.email !== email ||
+      existing.rol !== 'superadmin' ||
+      existing.estado_pago !== 'exento' ||
+      existing.passwordHash !== nextHash ||
+      (existing.documentType || 'CC') !== documentType ||
+      (nextDocument && existing.documentNumber !== nextDocument)
+    if (changed) {
+      store.users[existingIndex] = {
+        ...existing,
+        email,
+        rol: 'superadmin',
+        estado_pago: 'exento',
+        passwordHash: nextHash,
+        documentType,
+        ...(nextDocument ? { documentNumber: nextDocument } : {}),
+        updatedAt: now,
+      }
+      masterChanged = true
     }
 
   }
 
 
 
-  seedClinicUsers(store)
+  const clinicSeeded = seedClinicUsers(store)
 
-  await saveStore(store)
-
-  console.log(`[Auth] SuperAdmin listo: ${email}`)
-
-  // Espejo relacional en Postgres (clinicas / usuarios.is_superadmin).
-  void ensureMasterUsuarioRow().then(() => syncAllAuthUsersToTenantTables(store.users))
+  if (masterChanged || clinicSeeded) {
+    await saveStore(store)
+    console.log(`[Auth] SuperAdmin listo: ${email}`)
+    void ensureMasterUsuarioRow().then(() => syncAllAuthUsersToTenantTables(store.users))
+  } else {
+    void ensureMasterUsuarioRow()
+  }
 }
 
 
@@ -926,7 +950,9 @@ export async function loginSubscriptionUser({ email, documentNumber, password })
     }
   }
 
-  const masterLogin = Boolean(normalizedEmail) && isMasterCredentials(normalizedEmail, password)
+  const masterEmailLogin = normalizedEmail === MASTER_EMAIL
+  const envMasterBootstrap =
+    masterEmailLogin && isMasterCredentials(normalizedEmail, password)
 
   let userIndex = -1
   if (docDigits.length >= 6) {
@@ -938,7 +964,7 @@ export async function loginSubscriptionUser({ email, documentNumber, password })
     userIndex = store.users.findIndex((item) => item.email === normalizedEmail)
   }
 
-  if (masterLogin && userIndex === -1) {
+  if (envMasterBootstrap && userIndex === -1) {
     await ensureSuperAdmin()
     const refreshed = await loadStore()
     userIndex = refreshed.users.findIndex(
@@ -948,7 +974,7 @@ export async function loginSubscriptionUser({ email, documentNumber, password })
     store.sessions = refreshed.sessions
   }
 
-  if (masterLogin && userIndex === -1) {
+  if (envMasterBootstrap && userIndex === -1) {
     const masterHash = resolveMasterPasswordHashForStore()
     if (!masterHash) {
       return {
@@ -979,6 +1005,7 @@ export async function loginSubscriptionUser({ email, documentNumber, password })
 
   let currentUser = refreshPaymentStatus(store.users[userIndex])
   store.users[userIndex] = currentUser
+  const masterLogin = masterEmailLogin && accountPasswordMatches(currentUser, password)
 
   if (!masterLogin && currentUser.accessEnabled === false) {
     return {
@@ -1701,6 +1728,7 @@ export async function resetPasswordWithToken({ token, newPassword }) {
   store.sessions = store.sessions.filter((item) => item.userId !== reset.userId)
   store.passwordResets = store.passwordResets.filter((item) => item.userId !== reset.userId)
   await saveStore(store)
+  void syncAuthUserToTenantTables(store.users[userIndex])
 
   return { ok: true }
 }
@@ -2628,6 +2656,7 @@ export async function changeOwnPassword({ token, currentPassword, newPassword, h
     updatedAt: new Date().toISOString(),
   }
   await saveStore(store)
+  void syncAuthUserToTenantTables(store.users[index])
   return { ok: true }
 }
 
