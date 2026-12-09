@@ -207,8 +207,25 @@ jobs:
             [[ "$PUB" == "200" ]] || exit 1
 
             # Smoke multi-tenant: login + pull slim 200 (evita UI vacía con datos en disco).
-            PORT="${PORT:-3000}"
-            [[ -f "$APP_DIR/.env" ]] && PORT="$(grep -E '^PORT=' "$APP_DIR/.env" | head -1 | cut -d= -f2- | tr -d \"\' || echo "${PORT}")"
+            # Cargar .env del servidor justo antes del smoke (sin imprimir secretos).
+            ENV_FILE=""
+            if [[ -f "$CANONICAL/.env" ]]; then
+              ENV_FILE="$CANONICAL/.env"
+            elif [[ -f "$APP_DIR/.env" ]]; then
+              ENV_FILE="$APP_DIR/.env"
+            fi
+            [[ -n "$ENV_FILE" ]] || { echo "ENV_FILE_MISSING"; exit 1; }
+            echo "SMOKE_ENV_FILE=$ENV_FILE"
+            set -a
+            # shellcheck disable=SC1090
+            # shellcheck disable=SC1091
+            . "$ENV_FILE"
+            set +a
+            if [[ -z "${SUPERADMIN_PASSWORD:-}${SUPERADMIN_PASSWORD_HASH:-}" ]]; then
+              echo "SUPERADMIN_PASSWORD_OR_HASH_MISSING"
+              exit 1
+            fi
+            echo "SUPERADMIN_CREDENTIAL_PRESENT=yes"
             PORT="${PORT:-3000}"
             test -f "$APP_DIR/scripts/smoke-clinical-sync-pull.cjs"
             SMOKE_REQUIRE_PATIENTS=1 PUBLIC_BASE_URL="http://127.0.0.1:${PORT}" \
