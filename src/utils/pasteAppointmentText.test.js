@@ -53,4 +53,14 @@ describe('pasteAppointmentText', () => {
     assert.match(scheduler, /handlePasteCapture/)
     assert.match(scheduler, /pasteCaptureRef/)
   })
+
+  test('resolvePasteTargetSlot se declara antes de handlePasteCapture (anti-TDZ)', () => {
+    const resolveAt = scheduler.indexOf('const resolvePasteTargetSlot')
+    const captureAt = scheduler.indexOf('const handlePasteCapture')
+    assert.ok(resolveAt >= 0 && captureAt >= 0)
+    assert.ok(
+      resolveAt < captureAt,
+      'resolvePasteTargetSlot debe ir antes de handlePasteCapture para evitar ReferenceError',
+    )
+  })
 })

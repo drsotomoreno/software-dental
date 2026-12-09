@@ -812,6 +812,26 @@ export function AgendaScheduler() {
     [blocks, createAppointment, selectPasteFocusSlot],
   )
 
+  const resolvePasteTargetSlot = useCallback((): AgendaSlotRef | null => {
+    const focused = pasteFocusSlotRef.current
+    if (focused) return focused
+    if (selectedKeysRef.current.size === 1) {
+      return parseSlotKey([...selectedKeysRef.current][0])
+    }
+    const slots: AgendaSlotRef[] = []
+    for (const key of selectedKeysRef.current) {
+      const slot = parseSlotKey(key)
+      if (slot) slots.push(slot)
+    }
+    const range = singleContiguousRange(slots)
+    if (!range) return null
+    return {
+      columnId: range.columnId,
+      date: range.date,
+      startTime: range.startTime,
+    }
+  }, [])
+
   const handleSlotPasteText = useCallback(
     (selection: SlotSelection) => {
       selectPasteFocusSlot(selection)
@@ -894,26 +914,6 @@ export function AgendaScheduler() {
     setBulkReason('')
     clearSlotSelection()
   }, [clearSlotSelection])
-
-  const resolvePasteTargetSlot = useCallback((): AgendaSlotRef | null => {
-    const focused = pasteFocusSlotRef.current
-    if (focused) return focused
-    if (selectedKeysRef.current.size === 1) {
-      return parseSlotKey([...selectedKeysRef.current][0])
-    }
-    const slots: AgendaSlotRef[] = []
-    for (const key of selectedKeysRef.current) {
-      const slot = parseSlotKey(key)
-      if (slot) slots.push(slot)
-    }
-    const range = singleContiguousRange(slots)
-    if (!range) return null
-    return {
-      columnId: range.columnId,
-      date: range.date,
-      startTime: range.startTime,
-    }
-  }, [])
 
   const handleSlotPress = useCallback(
     (_event: MouseEvent<HTMLButtonElement>, slot: AgendaSlotRef) => {
