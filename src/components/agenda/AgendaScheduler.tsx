@@ -833,8 +833,9 @@ export function AgendaScheduler() {
 
   const handlePasteCapture = useCallback(
     (event: ReactClipboardEvent<HTMLTextAreaElement>) => {
-      const slot = pasteFocusSlotRef.current
-      if (!slot || modalOpen || blockModalOpen || chairNameEditor || slotAction) return
+      if (modalOpen || blockModalOpen || chairNameEditor || slotAction) return
+      const slot = resolvePasteTargetSlot()
+      if (!slot) return
       const raw =
         event.clipboardData.getData('text/plain') || event.clipboardData.getData('text') || ''
       if (!cleanPastedAppointmentText(raw)) return
@@ -842,7 +843,14 @@ export function AgendaScheduler() {
       event.stopPropagation()
       void createWalkInFromText(slot, raw)
     },
-    [modalOpen, blockModalOpen, chairNameEditor, slotAction, createWalkInFromText],
+    [
+      modalOpen,
+      blockModalOpen,
+      chairNameEditor,
+      slotAction,
+      createWalkInFromText,
+      resolvePasteTargetSlot,
+    ],
   )
 
   const selectedSlots = useMemo(() => {
@@ -887,19 +895,39 @@ export function AgendaScheduler() {
     clearSlotSelection()
   }, [clearSlotSelection])
 
-  useEffect(() => {
-    if (selectionMode) setPasteFocusSlot(null)
-  }, [selectionMode])
+  const resolvePasteTargetSlot = useCallback((): AgendaSlotRef | null => {
+    const focused = pasteFocusSlotRef.current
+    if (focused) return focused
+    if (selectedKeysRef.current.size === 1) {
+      return parseSlotKey([...selectedKeysRef.current][0])
+    }
+    const slots: AgendaSlotRef[] = []
+    for (const key of selectedKeysRef.current) {
+      const slot = parseSlotKey(key)
+      if (slot) slots.push(slot)
+    }
+    const range = singleContiguousRange(slots)
+    if (!range) return null
+    return {
+      columnId: range.columnId,
+      date: range.date,
+      startTime: range.startTime,
+    }
+  }, [])
 
   const handleSlotPress = useCallback(
     (_event: MouseEvent<HTMLButtonElement>, slot: AgendaSlotRef) => {
-      if (selectionModeRef.current) return
       if (blockMode) {
         handleSlotClick(slot)
         return
       }
       setSelectedAppointment(null)
       setSelectedBlock(null)
+      // En modo multi-selección también deja la casilla lista para Ctrl+V.
+      if (selectionModeRef.current) {
+        selectPasteFocusSlot(slot)
+        return
+      }
       const current = pasteFocusSlotRef.current
       const sameCell =
         current &&
@@ -925,13 +953,14 @@ export function AgendaScheduler() {
   )
 
   useEffect(() => {
-    if (!pasteFocusSlot || modalOpen || blockModalOpen) return
+    if (modalOpen || blockModalOpen) return
+    if (!pasteFocusSlot && selectedKeys.size === 0) return
     focusPasteCapture()
-  }, [pasteFocusSlot, modalOpen, blockModalOpen, focusPasteCapture])
+  }, [pasteFocusSlot, selectedKeys.size, modalOpen, blockModalOpen, focusPasteCapture])
 
   useEffect(() => {
     const onPaste = (event: ClipboardEvent) => {
-      if (modalOpen || blockModalOpen || chairNameEditor || slotAction) return
+      if (blockModalOpen || chairNameEditor || slotAction) return
       // El textarea capturador maneja su propio onPaste (evita cita duplicada).
       if (
         event.target instanceof Element &&
@@ -940,14 +969,18 @@ export function AgendaScheduler() {
         return
       }
       if (isEditablePasteTarget(event.target)) return
-      const slot = pasteFocusSlotRef.current
-      if (!slot) return
+      const slot = resolvePasteTargetSlot()
+      if (!slot) {
+        if (!modalOpen) setPasteStatus('Haga clic en una casilla de la agenda y luego Ctrl+V.')
+        return
+      }
       const raw =
         event.clipboardData?.getData('text/plain') ||
         event.clipboardData?.getData('text') ||
         ''
       if (!cleanPastedAppointmentText(raw)) return
       event.preventDefault()
+      if (modalOpen) return
       void createWalkInFromText(slot, raw)
     }
 
@@ -956,10 +989,14 @@ export function AgendaScheduler() {
       if (!(event.ctrlKey || event.metaKey)) return
       if (event.key.toLowerCase() !== 'v') return
       if (event.altKey || event.shiftKey) return
-      if (modalOpen || blockModalOpen || chairNameEditor || slotAction) return
+      if (blockModalOpen || chairNameEditor || slotAction) return
+      if (modalOpen) return
       if (isEditablePasteTarget(event.target)) return
-      const slot = pasteFocusSlotRef.current
-      if (!slot) return
+      const slot = resolvePasteTargetSlot()
+      if (!slot) {
+        setPasteStatus('Haga clic en una casilla de la agenda y luego Ctrl+V.')
+        return
+      }
       // Enfocar capturador para que el paste nativo traiga text/plain de Sheets.
       if (pasteCaptureRef.current) {
         pasteCaptureRef.current.focus({ preventScroll: true })
@@ -989,6 +1026,7 @@ export function AgendaScheduler() {
     chairNameEditor,
     slotAction,
     createWalkInFromText,
+    resolvePasteTargetSlot,
   ])
 
   const handleColumnPointerDown = useCallback((event: PointerEvent<HTMLElement>) => {
