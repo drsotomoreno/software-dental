@@ -19,7 +19,7 @@ import {
   ensureSpecialtyInRepsPortfolio,
 } from '@/components/settings/RegulatoryIdentityFields'
 import { getStoredApiAuth, setStoredApiAuth } from '@/services/apiAuthService'
-import { sessionIsSuperAdmin } from '@/utils/superadminAccess'
+import { canManagePlatformMailSettings } from '@/utils/superadminAccess'
 import { updateOwnProfile, changeOwnPassword } from '@/services/subscriptionService'
 import { PasswordInput } from '@/components/ui/PasswordInput'
 import type { OdontologyThsSpecialtyId } from '@/constants/ripsThsSpecialty'
@@ -630,15 +630,8 @@ export function ProfilePage() {
 
       <GoogleDriveIntegration />
 
-      {(() => {
-        const apiUser = getStoredApiAuth()?.user
-        const isMaster =
-          sessionIsSuperAdmin(user) || sessionIsSuperAdmin(apiUser)
-        const role = String(user.role || apiUser?.rol || '')
-          .trim()
-          .toLowerCase()
-        return isMaster && role === 'superadmin' ? <MailSettingsPanel /> : null
-      })()}
+      {/* Solo God Mode: nunca admin de clínica, odontólogo, asistente, colaborador ni demo. */}
+      {canManagePlatformMailSettings() ? <MailSettingsPanel /> : null}
 
       {puedeConfigurarSedeYEquipo ? <GestionColaboradores /> : null}
 

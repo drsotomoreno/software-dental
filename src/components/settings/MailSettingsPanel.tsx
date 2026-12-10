@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react'
 import { getStoredApiAuth } from '@/services/apiAuthService'
 import { PasswordInput } from '@/components/ui/PasswordInput'
-import { sessionIsSuperAdmin } from '@/utils/superadminAccess'
+import { canManagePlatformMailSettings } from '@/utils/superadminAccess'
 
 export function MailSettingsPanel() {
   const [from, setFrom] = useState('')
@@ -11,7 +11,8 @@ export function MailSettingsPanel() {
   const [error, setError] = useState('')
   const [saved, setSaved] = useState(false)
   const [submitting, setSubmitting] = useState(false)
-  const allowed = sessionIsSuperAdmin(getStoredApiAuth()?.user)
+  // Fail-closed: solo cuenta maestra + rol superadmin + token API real.
+  const allowed = canManagePlatformMailSettings()
 
   useEffect(() => {
     if (!allowed) return
