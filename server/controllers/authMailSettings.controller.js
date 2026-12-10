@@ -6,10 +6,15 @@ import {
 import { isMailConfigured, mailTransportLabel } from '../services/mailer.js'
 import { loadMailSettings, publicMailStatus, saveMailSettings } from '../services/mailSettingsStore.js'
 
-/** Solo el superadministrador global (cuenta maestra + rol superadmin) puede ver/editar correo. */
+/**
+ * Solo el superadministrador global (cuenta maestra + rol superadmin) puede
+ * ver/editar correo. Admin de clínica, odontólogo, recepcion/asistente,
+ * colaborador u otras sesiones → null (el caller responde 403).
+ */
 async function requireSuperAdmin(req) {
   const authHeader = req.headers.authorization ?? ''
   const token = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : null
+  if (!token) return null
   const session = await resolveSubscriptionSession(token, sessionHintFromRequest(req))
   if (!session?.user) return null
   // God Mode: solo cuenta maestra. No confiar en rol local de clínica ni estado_pago.
