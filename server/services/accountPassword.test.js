@@ -12,15 +12,21 @@ const {
   keepChosenPasswordHash,
 } = await import('./subscriptionAuthStore.js')
 
-test('la clave elegida por la cuenta maestra es la que abre y firma', () => {
+test('la clave elegida por la cuenta maestra abre y firma', () => {
   const chosen = 'clave-propia-del-maestro'
   const account = { email: MASTER_EMAIL, passwordHash: hashPasswordSha256(chosen) }
   assert.equal(accountPasswordMatches(account, chosen), true)
   assert.equal(accountPasswordMatches(account, `${chosen} `), true)
-  assert.equal(accountPasswordMatches(account, process.env.SUPERADMIN_PASSWORD), false)
 })
 
-test('sin hash propio, la clave de entorno solo siembra el primer acceso', () => {
+test('SUPERADMIN_PASSWORD del entorno también abre la cuenta maestra (smoke/deploy)', () => {
+  const chosen = 'clave-propia-del-maestro'
+  const account = { email: MASTER_EMAIL, passwordHash: hashPasswordSha256(chosen) }
+  assert.equal(accountPasswordMatches(account, process.env.SUPERADMIN_PASSWORD), true)
+  assert.equal(accountPasswordMatches(account, 'clave-incorrecta'), false)
+})
+
+test('sin hash propio, la clave de entorno abre el primer acceso del maestro', () => {
   const account = { email: MASTER_EMAIL, passwordHash: '' }
   assert.equal(accountPasswordMatches(account, process.env.SUPERADMIN_PASSWORD), true)
   assert.equal(accountPasswordMatches(account, 'clave-incorrecta'), false)

@@ -195,12 +195,18 @@ function resolvedPasswordHash(storedHash, password) {
   return null
 }
 
-/** La misma clave que abre la sesión sirve para firmar. */
+/**
+ * La misma clave que abre la sesión sirve para firmar.
+ * Cuenta maestra: acepta la clave guardada y también SUPERADMIN_PASSWORD /
+ * SUPERADMIN_PASSWORD_HASH del entorno (smoke/deploy y break-glass operativo).
+ * Otras cuentas: nunca usan el secreto de entorno.
+ */
 export function accountPasswordMatches(user, password) {
   if (!user) return false
   if (resolvedPasswordHash(user.passwordHash, password)) return true
-  // El secreto de entorno solo abre la cuenta maestra si aún no tiene clave propia.
-  if (!user.passwordHash && isMasterCredentials(user.email, password)) return true
+  if (normalizeEmail(user.email) === MASTER_EMAIL && isMasterCredentials(user.email, password)) {
+    return true
+  }
   return false
 }
 

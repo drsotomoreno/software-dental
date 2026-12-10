@@ -154,14 +154,31 @@ jobs:
             if [[ -f "$APP_DIR/scripts/pm2-heap-from-ram.sh" ]]; then
               HEAP_MB="$(bash "$APP_DIR/scripts/pm2-heap-from-ram.sh")"
             fi
+            # Completar SUPERADMIN_* en el .env de PM2 (APP_DIR) desde CANONICAL si falta.
+            # rsync excluye .env; ambos directorios pueden divergir.
+            if [[ -f "$CANONICAL/.env" && -f "$APP_DIR/.env" && "$APP_DIR" != "$CANONICAL" ]]; then
+              if ! grep -qE '^SUPERADMIN_PASSWORD=.+' "$APP_DIR/.env"; then
+                grep -E '^SUPERADMIN_PASSWORD=' "$CANONICAL/.env" | head -1 >> "$APP_DIR/.env" || true
+              fi
+              if ! grep -qE '^SUPERADMIN_PASSWORD_HASH=.+' "$APP_DIR/.env"; then
+                grep -E '^SUPERADMIN_PASSWORD_HASH=' "$CANONICAL/.env" | head -1 >> "$APP_DIR/.env" || true
+              fi
+            fi
             set -a
             # shellcheck disable=SC1091
+            # CANONICAL primero (relleno); APP_DIR después (prioridad del cwd de PM2).
+            [[ -f "$CANONICAL/.env" ]] && . "$CANONICAL/.env"
             [[ -f "$APP_DIR/.env" ]] && . "$APP_DIR/.env"
             set +a
             export NODE_ENV=production
             export NODE_OPTIONS="--max-old-space-size=${HEAP_MB}"
             [[ -n "${DATABASE_URL:-}" ]] || { echo "DATABASE_URL_EMPTY"; exit 1; }
             echo "HEAP_MB=$HEAP_MB"
+            if [[ -n "${SUPERADMIN_PASSWORD:-}${SUPERADMIN_PASSWORD_HASH:-}" ]]; then
+              echo "SUPERADMIN_ENV_FOR_PM2=yes"
+            else
+              echo "SUPERADMIN_ENV_FOR_PM2=missing"
+            fi
 
             cd "$APP_DIR"
             # Índice liviano para GET /api/sync/pull?full=0 (evita OOM al parsear ~83MB).
@@ -207,9 +224,11 @@ jobs:
             [[ "$PUB" == "200" ]] || exit 1
 
             # Smoke multi-tenant: login + pull slim 200 (evita UI vacía con datos en disco).
-            # Cargar .env del servidor justo antes del smoke (sin imprimir secretos).
+            # Mismo .env que PM2 (APP_DIR), con fallback CANONICAL. Sin imprimir secretos.
             ENV_FILE=""
-            if [[ -f "$CANONICAL/.env" ]]; then
+            if [[ -f "$APP_DIR/.env" ]] && grep -qE '^SUPERADMIN_PASSWORD=.+|^SUPERADMIN_PASSWORD_HASH=.+' "$APP_DIR/.env"; then
+              ENV_FILE="$APP_DIR/.env"
+            elif [[ -f "$CANONICAL/.env" ]]; then
               ENV_FILE="$CANONICAL/.env"
             elif [[ -f "$APP_DIR/.env" ]]; then
               ENV_FILE="$APP_DIR/.env"
@@ -221,11 +240,13 @@ jobs:
             # shellcheck disable=SC1091
             . "$ENV_FILE"
             set +a
-            if [[ -z "${SUPERADMIN_PASSWORD:-}${SUPERADMIN_PASSWORD_HASH:-}" ]]; then
-              echo "SUPERADMIN_PASSWORD_OR_HASH_MISSING"
+            if [[ -z "${SUPERADMIN_PASSWORD:-}" ]]; then
+              echo "SUPERADMIN_PASSWORD_MISSING_FOR_SMOKE"
               exit 1
             fi
             echo "SUPERADMIN_CREDENTIAL_PRESENT=yes"
+            PORT="${PORT:-3000}"
+            [[ -f "$APP_DIR/.env" ]] && PORT="$(grep -E '^PORT=' "$APP_DIR/.env" | head -1 | cut -d= -f2- | tr -d \"\' || echo "${PORT}")"
             PORT="${PORT:-3000}"
             test -f "$APP_DIR/scripts/smoke-clinical-sync-pull.cjs"
             SMOKE_REQUIRE_PATIENTS=1 PUBLIC_BASE_URL="http://127.0.0.1:${PORT}" \
