@@ -18,7 +18,16 @@ export interface ApiSubscriptionUser {
   id: string
   nombre: string
   email: string
-  rol: 'superadmin' | 'admin' | 'odontologo' | 'recepcion'
+  /** Canónico (admin/odontologo/…) o Postgres (TITULAR / COLABORADOR_*). */
+  rol:
+    | 'superadmin'
+    | 'admin'
+    | 'odontologo'
+    | 'recepcion'
+    | 'TITULAR'
+    | 'COLABORADOR_CLINICO'
+    | 'COLABORADOR_ADMIN'
+    | string
   estado_pago:
     | 'pendiente'
     | 'activo'
@@ -262,7 +271,11 @@ export function mapApiUserToAuthUser(
     lastName,
     documentType: user.documentType || 'CC',
     documentNumber: user.documentNumber || '',
-    role: user.isClinicOwner && user.rol !== 'superadmin' ? 'admin' : mapApiRoleToUserRole(user.rol),
+    // Titular/dueño → admin. COLABORADOR_ADMIN → recepción (sin clínica odontólogo).
+    role:
+      user.isClinicOwner && mapApiRoleToUserRole(user.rol) !== 'superadmin'
+        ? 'admin'
+        : mapApiRoleToUserRole(user.rol),
     clinicName: user.clinicName || '',
     legalName: user.providerType === 'institucion' ? user.legalName || '' : '',
     providerType: user.providerType === 'institucion' ? 'institucion' : 'profesional_independiente',

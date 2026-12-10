@@ -120,7 +120,9 @@ export default function ClinicalApp() {
             <Route element={<PermissionRoute permission="agenda.read" />}>
               <Route path="agenda" element={<AgendaPage />} />
             </Route>
-            <Route path="whatsapp-chatbot" element={<WhatsAppChatbotPage />} />
+            <Route element={<PermissionRoute permission="whatsapp.manage" />}>
+              <Route path="whatsapp-chatbot" element={<WhatsAppChatbotPage />} />
+            </Route>
             <Route path="perfil" element={<ProfilePage />} />
             <Route element={<PermissionRoute permission="prices.manage" />}>
               <Route path="precios" element={<PricingPage />} />
@@ -150,7 +152,10 @@ export default function ClinicalApp() {
             <Route element={<PermissionRoute permission="catalogs.manage" />}>
               <Route path="catalogos" element={<CatalogManagementPage />} />
             </Route>
-            <Route path="admin/usuarios" element={<AdminSubscriptionUsersPage />} />
+            {/* Suscripción/paquetes del titular: admin de clínica o superadmin (no odontólogo/auxiliar). */}
+            <Route element={<PermissionRoute permission="users.manage" />}>
+              <Route path="admin/usuarios" element={<AdminSubscriptionUsersPage />} />
+            </Route>
             <Route element={<PermissionRoute permission="admin.registered_users" />}>
               <Route
                 path="admin/usuarios-registrados"

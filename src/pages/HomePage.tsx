@@ -173,21 +173,25 @@ const DASHBOARD_CARDS: DashCard[] = [
       {
         label: 'Chatbot 24/7',
         to: '/whatsapp-chatbot?section=chatbot',
+        permission: 'whatsapp.manage',
         icon: Bot,
       },
       {
         label: 'Recordatorios Citas',
         to: '/whatsapp-chatbot?section=reminders',
+        permission: 'whatsapp.manage',
         icon: BellRing,
       },
       {
         label: 'Lista Inasistencias',
         to: '/whatsapp-chatbot?section=no-shows',
+        permission: 'whatsapp.manage',
         icon: UserX,
       },
       {
         label: 'Paquetes y Saldo',
         to: '/whatsapp-chatbot?section=packages',
+        permission: 'whatsapp.manage',
         icon: Package,
       },
     ],

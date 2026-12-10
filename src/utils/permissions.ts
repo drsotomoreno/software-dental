@@ -1,4 +1,5 @@
 import type { UserRole } from '@/types/user'
+import { normalizeCanonicalRole } from '../../shared/roleMapping.js'
 
 export type Permission =
   | 'patients.read'
@@ -20,6 +21,8 @@ export type Permission =
   | 'audit.read'
   | 'users.manage'
   | 'admin.registered_users'
+  /** WhatsApp / chatbot / recordatorios: titular, admin de clínica o superadmin. */
+  | 'whatsapp.manage'
 
 /** Roles canónicos del sistema (API y RBAC). */
 export type CanonicalRole = 'superadmin' | 'admin' | 'odontologo' | 'recepcion'
@@ -45,6 +48,7 @@ const ROLE_PERMISSIONS: Record<CanonicalRole, Permission[]> = {
     'admin.registered_users',
     'backups.manage',
     'catalogs.manage',
+    'whatsapp.manage',
   ],
   admin: [
     'patients.read',
@@ -65,6 +69,7 @@ const ROLE_PERMISSIONS: Record<CanonicalRole, Permission[]> = {
     'users.manage',
     'backups.manage',
     'catalogs.manage',
+    'whatsapp.manage',
   ],
   odontologo: [
     'patients.read',
@@ -133,36 +138,28 @@ export function canManageClinicTeam(
   return false
 }
 
-/** Compatibilidad con roles legacy en IndexedDB. */
+/**
+ * Compatibilidad con roles legacy en IndexedDB y roles Postgres
+ * (TITULAR / COLABORADOR_*). Desconocidos → recepción (sin clínica odontólogo).
+ */
 export function normalizeRole(role: UserRole | string | undefined): CanonicalRole {
-  switch (role) {
-    case 'superadmin':
-      return 'superadmin'
-    case 'admin':
-    case 'administrador':
-      return 'admin'
-    case 'odontologo':
-      return 'odontologo'
-    case 'recepcion':
-    case 'auxiliar':
-    case 'assistant':
-      return 'recepcion'
-    default:
-      return 'odontologo'
-  }
+  return normalizeCanonicalRole(role)
 }
 
 export function mapApiRoleToUserRole(rol: string | undefined): UserRole {
-  const normalized = normalizeRole(rol)
-  return normalized
+  return normalizeRole(rol)
 }
 
+/**
+ * Preferir el rol de la API (Postgres/suscripción) sobre un rol Dexie obsoleto
+ * para no dejar a COLABORADOR_ADMIN con permisos clínicos de odontólogo en caché.
+ */
 export function resolveEffectiveRole(
   userRole?: UserRole | string | null,
   apiRole?: string | null,
   storedRole?: string | null,
 ): CanonicalRole | null {
-  const candidate = userRole ?? apiRole ?? storedRole
+  const candidate = apiRole ?? userRole ?? storedRole
   if (!candidate) return null
   return normalizeRole(candidate)
 }

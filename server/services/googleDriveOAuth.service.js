@@ -126,7 +126,14 @@ function normalizeRole(rol) {
   const value = String(rol ?? '')
     .trim()
     .toLowerCase()
-  if (value === 'administrador' || value === 'admin_clinica') return 'admin'
+  if (
+    value === 'administrador' ||
+    value === 'admin_clinica' ||
+    value === 'titular' ||
+    value === 'admin'
+  ) {
+    return 'admin'
+  }
   return value
 }
 

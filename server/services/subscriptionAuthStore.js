@@ -33,6 +33,7 @@ import {
 } from './emailOtpStore.js'
 import { deletePhoneOtp } from './phoneOtpStore.js'
 import { clinicSyncAliasIds } from '../../shared/clinicalSyncScope.js'
+import { normalizeCanonicalRole } from '../../shared/roleMapping.js'
 import {
   applyStoredAccessPolicy,
   clinicalAccessTier,
@@ -259,17 +260,9 @@ function normalizeEmail(email) {
 
 
 function normalizeRole(rol) {
-
-  const value = String(rol ?? '').trim().toLowerCase()
-
-  if (VALID_ROLES.has(value)) return value
-
-  if (value === 'administrador') return 'admin'
-
-  if (value === 'auxiliar' || value === 'assistant') return 'recepcion'
-
-  return 'odontologo'
-
+  // TITULAR → admin; COLABORADOR_CLINICO → odontologo; COLABORADOR_ADMIN /
+  // desconocidos → recepcion (nunca elevar a odontólogo por defecto).
+  return normalizeCanonicalRole(rol)
 }
 
 
