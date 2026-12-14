@@ -4,6 +4,7 @@ import { config } from '../config.js'
 import {
   getPaidPlanById,
   isBoldCheckoutPlan,
+  normalizePaidPlanId,
   SUBSCRIPTION_PURCHASES_ENABLED,
   SUBSCRIPTION_PURCHASES_DISABLED_MESSAGE,
 } from '../../shared/subscriptionPlans.js'
@@ -167,9 +168,8 @@ export async function createBoldIntegrity(req, res) {
     }
 
     const body = req.body && typeof req.body === 'object' ? req.body : {}
-    const planId = String(body.planId ?? '')
-      .trim()
-      .toLowerCase()
+    // Canónico: plan-pioneros / pioneros → nomad (mismo monto $50.000).
+    const planId = normalizePaidPlanId(body.planId)
     if (!isBoldCheckoutPlan(planId)) {
       return res.status(400).json({
         success: false,
