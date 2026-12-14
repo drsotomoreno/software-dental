@@ -1,0 +1,86 @@
+# Solo existencia de BOLD_* en PM2 / .env. Nunca imprime valores.
+name: Check Bold env readonly
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    name: BOLD keys present?
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - name: SSH presence-only check
+        uses: appleboy/ssh-action@0ff4204d59e8e51228ff73bce53f80d53301dee2 # v1.2.5
+        with:
+          host: ${{ secrets.EC2_HOST }}
+          username: ${{ secrets.EC2_USER }}
+          key: ${{ secrets.EC2_SSH_KEY }}
+          command_timeout: 5m
+          script: |
+            set -euo pipefail
+            APP_DIR=""
+            for cand in /var/www/mihistoriadental /home/ubuntu/software-dental /home/ec2-user/software-dental; do
+              if [[ -d "$cand" ]]; then APP_DIR="$cand"; break; fi
+            done
+            PM2_CWD=$(pm2 jlist 2>/dev/null | node -e 'let r="";process.stdin.on("data",d=>r+=d);process.stdin.on("end",()=>{try{const a=JSON.parse(r||"[]").find(x=>x.name==="software-dental");console.log(a&&a.pm2_env?a.pm2_env.pm_cwd||"":"")}catch(e){console.log("")}})' || true)
+            if [[ -n "${PM2_CWD:-}" && -d "$PM2_CWD" ]]; then APP_DIR="$PM2_CWD"; fi
+            echo "APP_DIR=${APP_DIR:-MISSING}"
+            STATUS=$(pm2 jlist 2>/dev/null | node -e 'let r="";process.stdin.on("data",d=>r+=d);process.stdin.on("end",()=>{try{const a=JSON.parse(r||"[]").find(x=>x.name==="software-dental");console.log(a&&a.pm2_env?a.pm2_env.status:"missing")}catch(e){console.log("missing")}})' || echo missing)
+            echo "PM2_STATUS=$STATUS"
+
+            pm2 jlist 2>/dev/null | node -e '
+              let r="";process.stdin.on("data",d=>r+=d);process.stdin.on("end",()=>{
+                try {
+                  const a=JSON.parse(r||"[]").find(x=>x.name==="software-dental");
+                  const env=(a&&a.pm2_env&&a.pm2_env.env)||{};
+                  const api=String(env.BOLD_API_KEY||env.VITE_BOLD_API_KEY||"").trim();
+                  const sec=String(env.BOLD_SECRET_KEY||"").trim();
+                  console.log("PM2_BOLD_API_KEY="+(api.length>0?"PRESENT len="+api.length:"MISSING"));
+                  console.log("PM2_BOLD_SECRET_KEY="+(sec.length>0?"PRESENT len="+sec.length:"MISSING"));
+                } catch (e) {
+                  console.log("PM2_BOLD_API_KEY=ERROR");
+                  console.log("PM2_BOLD_SECRET_KEY=ERROR");
+                }
+              })
+            ' || true
+
+            ENV_FILE=""
+            for f in "$APP_DIR/.env" /var/www/mihistoriadental/.env; do
+              if [[ -n "$f" && -f "$f" ]]; then ENV_FILE="$f"; break; fi
+            done
+            echo "ENV_FILE=${ENV_FILE:-MISSING}"
+            check_file_key() {
+              local key="$1"
+              local label="$2"
+              if [[ -z "$ENV_FILE" ]]; then
+                echo "${label}=MISSING"
+                return
+              fi
+              local line
+              line=$(grep -E "^${key}=" "$ENV_FILE" | tail -n 1 || true)
+              if [[ -z "$line" ]]; then
+                echo "${label}=MISSING"
+                return
+              fi
+              local val="${line#*=}"
+              val="${val%$'\r'}"
+              val="${val#\"}"
+              val="${val%\"}"
+              val="${val#\'}"
+              val="${val%\'}"
+              val="$(printf '%s' "$val" | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')"
+              if [[ -z "$val" ]]; then
+                echo "${label}=EMPTY"
+              else
+                echo "${label}=PRESENT len=${#val}"
+              fi
+            }
+            check_file_key BOLD_API_KEY FILE_BOLD_API_KEY
+            check_file_key VITE_BOLD_API_KEY FILE_VITE_BOLD_API_KEY
+            check_file_key BOLD_SECRET_KEY FILE_BOLD_SECRET_KEY
+            echo "WEBHOOK_EXPECTED=https://www.mihistoriadental.com/api/webhooks/bold/payments"
+            echo "NOTE=Confirm webhook URL in Bold dashboard (cannot be read from EC2)."
