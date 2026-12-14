@@ -22,6 +22,7 @@ import {
   rethusLimitReachedMessage,
   userLimitMessage,
   normalizeCustomMaxAssistants,
+  normalizePaidPlanId,
 } from '../../shared/subscriptionPlans.js'
 import { readClinicAssistantLimit } from './clinicAssistantLimit.js'
 import { readDurableJson, writeDurableJson, withPgClient } from './durableStore.js'
@@ -1177,9 +1178,8 @@ async function applyPaidSubscriptionActivation({
   boldCustomerToken = null,
   boldPaymentMethodId = null,
 }) {
-  const plan = String(planId ?? '')
-    .trim()
-    .toLowerCase()
+  // Alias marketing (plan-pioneros) → id canónico antes de persistir estado_pago.
+  const plan = normalizePaidPlanId(planId)
   if (!PAID_PLAN_IDS.includes(plan)) {
     return {
       ok: false,

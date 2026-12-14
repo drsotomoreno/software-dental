@@ -20,9 +20,13 @@ const corporativo = { plan: 'corporativo', estado_pago: 'activo', rol: 'admin' }
 test('normaliza alias truncados del Plan Pioneros (noma → nomad)', () => {
   assert.equal(normalizePaidPlanId('noma'), 'nomad')
   assert.equal(normalizePaidPlanId('Pioneros'), 'nomad')
+  assert.equal(normalizePaidPlanId('plan-pioneros'), 'nomad')
+  assert.equal(normalizePaidPlanId('plan_pioneros'), 'nomad')
   assert.equal(normalizePaidPlanId('nomad'), 'nomad')
   assert.equal(getPaidPlanById('noma')?.amountCOP, 50000)
+  assert.equal(getPaidPlanById('plan-pioneros')?.amountCOP, 50000)
   assert.equal(isBoldCheckoutPlan('noma'), true)
+  assert.equal(isBoldCheckoutPlan('plan-pioneros'), true)
 })
 
 test('el catálogo deja ReTHUS en 1, 4 y 6, y una sede REPS en todos los planes', () => {
