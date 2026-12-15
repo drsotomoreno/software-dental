@@ -29,7 +29,16 @@ export async function logAuditEvent(input: AuditEventInput): Promise<void> {
     timestamp: new Date().toISOString(),
   }
 
-  await db.auditLogs.add(entry)
+  try {
+    await Promise.race([
+      db.auditLogs.add(entry),
+      new Promise<never>((_, reject) => {
+        window.setTimeout(() => reject(new Error('audit_timeout')), 1500)
+      }),
+    ])
+  } catch {
+    // Auditoría best-effort: no debe impedir login, logout ni mensajes de error.
+  }
 }
 
 export async function getRecentAuditLogs(limit = 200): Promise<AuditLogEntry[]> {

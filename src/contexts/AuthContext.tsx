@@ -336,7 +336,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       const apiError = String(payload.error ?? '').trim()
       const apiCode = String(payload.code ?? '').trim() || undefined
       if (apiError || !response.ok) {
-        await logAuditEvent({
+        // No bloquear el mensaje de error/CTA si IndexedDB/Dexie aún no está lista.
+        void logAuditEvent({
           action: 'LOGIN_FAILED',
           resourceType: 'session',
           details: `Intento fallido: ${isEmail ? normalizedEmail : documentNumber}${
@@ -344,7 +345,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
           }`,
           success: false,
           user: null,
-        })
+        }).catch(() => undefined)
         return {
           ok: false as const,
           error: apiError || 'No se pudo iniciar sesión. Verifique sus datos e intente de nuevo.',
