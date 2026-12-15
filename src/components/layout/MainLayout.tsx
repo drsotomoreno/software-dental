@@ -7,20 +7,44 @@ import { SubscriptionRenewalBanner } from '@/components/SubscriptionRenewalBanne
 import { GlobalToastHost } from '@/components/ui/GlobalToastHost'
 import { useAutoBackup } from '@/hooks/useAutoBackup'
 import { useAuth } from '@/contexts/AuthContext'
+import { getStoredApiAuth } from '@/services/apiAuthService'
+import { userNeedsWelcome } from '@/utils/subscriptionAccess'
 
 export function MainLayout() {
   useAutoBackup()
   const { isTrialLimited } = useAuth()
+  const needsPlan = userNeedsWelcome(getStoredApiAuth()?.user)
 
   return (
     <div className="flex min-h-screen flex-col">
       <div className="print:hidden">
         <TopNavbar />
-        {isTrialLimited && (
+        {needsPlan && (
+          <div className="border-b border-amber-300 bg-amber-50 px-4 py-2 text-center text-sm text-amber-950">
+            Su cuenta está activa, pero aún no tiene prueba ni plan. Puede explorar la demo y
+            activar acceso cuando quiera.{' '}
+            <Link to="/demo" className="font-semibold underline">
+              Ir a la demo
+            </Link>
+            {' · '}
+            <Link to="/welcome-trial" className="font-semibold underline">
+              Activar prueba
+            </Link>
+            {' · '}
+            <Link to="/subscription-plans" className="font-semibold underline">
+              Comprar plan
+            </Link>
+          </div>
+        )}
+        {isTrialLimited && !needsPlan && (
           <div className="border-b border-amber-200 bg-amber-50 px-4 py-2 text-center text-sm text-amber-950">
             Prueba de 7 días: 1 paciente y 1 nota de voz por casilla.{' '}
             <Link to="/welcome-trial" className="font-semibold underline">
               Ver planes
+            </Link>
+            {' · '}
+            <Link to="/subscription-plans" className="font-semibold underline">
+              Comprar plan
             </Link>
           </div>
         )}

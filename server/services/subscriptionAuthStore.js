@@ -212,11 +212,16 @@ export function accountPasswordMatches(user, password) {
   return false
 }
 
+/**
+ * Cuentas clínicas sembradas. Solo hash SHA-256 (nunca plaintext).
+ * No se imprime ni se expone en API/logs; sanitizeUser no incluye passwordHash.
+ * Si la cuenta ya existe con hash, no se sobrescribe la clave del titular.
+ */
 const SEEDED_CLINIC_USERS = [
   {
     email: 'eliasmauricio@yahoo.com',
-    password: 'Soto1976',
     nombre: 'Elian Sotto',
+    passwordHash: '8da97eacf2e63e174ab359db98f229e4c22c6a85f4ea1846a1fe74cea50e6597',
   },
 ]
 
@@ -225,18 +230,22 @@ function seedClinicUsers(store) {
   const now = new Date().toISOString()
   for (const seed of SEEDED_CLINIC_USERS) {
     const email = normalizeEmail(seed.email)
-    const passwordHash = hashPasswordSha256(seed.password)
+    const seedHash = String(seed.passwordHash || '')
+      .trim()
+      .toLowerCase()
+    if (!seedHash || seedHash.length !== 64) continue
     const index = store.users.findIndex((user) => normalizeEmail(user.email) === email)
     if (index === -1) {
       store.users.push({
         id: randomUUID(),
         nombre: seed.nombre,
         email,
-        passwordHash,
+        passwordHash: seedHash,
         rol: 'odontologo',
         estado_pago: 'pendiente',
         fecha_vencimiento: null,
         plan: null,
+        accessEnabled: true,
         createdAt: now,
         updatedAt: now,
       })
@@ -244,12 +253,19 @@ function seedClinicUsers(store) {
       continue
     }
     const current = store.users[index]
-    const passwordOk = Boolean(resolvedPasswordHash(current.passwordHash, seed.password))
-    if (passwordOk) continue
+    // No resetear claves ya elegidas por el titular; solo rellenar hash ausente.
+    if (current.passwordHash) {
+      if (!current.nombre && seed.nombre) {
+        store.users[index] = { ...current, nombre: seed.nombre, updatedAt: now }
+        changed = true
+      }
+      continue
+    }
     store.users[index] = {
       ...current,
       nombre: current.nombre || seed.nombre,
-      passwordHash,
+      passwordHash: seedHash,
+      accessEnabled: current.accessEnabled !== false,
       updatedAt: now,
     }
     changed = true

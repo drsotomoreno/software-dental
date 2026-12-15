@@ -157,7 +157,19 @@ export function DemoShell() {
                 to="/welcome-trial"
                 className="shrink-0 rounded-lg bg-amber-950 px-3 py-1.5 text-xs font-semibold text-amber-50 hover:bg-amber-900 sm:text-sm"
               >
-                Activar prueba o plan
+                Activar prueba
+              </Link>
+              <Link
+                to="/subscription-plans"
+                className="shrink-0 rounded-lg border border-amber-950/50 bg-white px-3 py-1.5 text-xs font-semibold text-amber-950 hover:bg-amber-50 sm:text-sm"
+              >
+                Comprar plan
+              </Link>
+              <Link
+                to="/subscription-plans?plan=nomad"
+                className="shrink-0 rounded-lg border border-amber-950/30 bg-amber-100/80 px-3 py-1.5 text-xs font-semibold text-amber-950 hover:bg-amber-100 sm:text-sm"
+              >
+                Plan Pioneros
               </Link>
               <button
                 type="button"

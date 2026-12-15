@@ -4,9 +4,12 @@ import { Home } from 'lucide-react'
 import { useAuth } from '@/contexts/AuthContext'
 import { RipsStatusWidget } from '@/components/RipsStatusWidget'
 import { KioskLanLinkButton } from '@/components/kiosk/KioskLanLinkButton'
+import { getStoredApiAuth } from '@/services/apiAuthService'
 import { ROLE_LABELS } from '@/utils/permissions'
+import { userNeedsWelcome } from '@/utils/subscriptionAccess'
 
 const DASHBOARD_PATH = '/app'
+const DEMO_PATH = '/demo'
 
 function accountInitials(firstName?: string, lastName?: string): string {
   const first = firstName?.trim().charAt(0) ?? ''
@@ -20,7 +23,9 @@ export function TopNavbar() {
   const menuRef = useRef<HTMLDivElement>(null)
   const location = useLocation()
   const { user, logout } = useAuth()
-  const onDashboard = location.pathname === DASHBOARD_PATH
+  const needsPlan = userNeedsWelcome(getStoredApiAuth()?.user)
+  const homePath = needsPlan ? DEMO_PATH : DASHBOARD_PATH
+  const onDashboard = location.pathname === homePath
 
   useEffect(() => {
     function handleClickOutside(e: MouseEvent) {
@@ -55,19 +60,19 @@ export function TopNavbar() {
     <header className="sticky top-0 z-50 bg-white">
       <div className="flex w-full items-center justify-between border-b border-slate-200 bg-white px-6 py-3">
         <div className="flex min-w-0 items-center gap-4">
-          <Link to={DASHBOARD_PATH} className="inline-flex items-baseline leading-none">
+          <Link to={homePath} className="inline-flex items-baseline leading-none">
             <span className="text-xl font-semibold text-blue-700">mihistoriadental</span>
             <span className="text-xl font-normal text-gray-500">.com</span>
           </Link>
 
           {!onDashboard && (
             <Link
-              to={DASHBOARD_PATH}
+              to={homePath}
               className="inline-flex h-12 items-center gap-2 rounded-lg px-3 text-xl font-bold text-slate-600 hover:bg-slate-100 hover:text-slate-900"
-              aria-label="Volver al panel principal"
+              aria-label={needsPlan ? 'Volver a la demo' : 'Volver al panel principal'}
             >
               <Home className="h-6 w-6 shrink-0" strokeWidth={2.25} aria-hidden />
-              Inicio
+              {needsPlan ? 'Demo' : 'Inicio'}
             </Link>
           )}
         </div>
@@ -131,6 +136,25 @@ export function TopNavbar() {
                 >
                   Mi Suscripción
                 </NavLink>
+
+                {needsPlan ? (
+                  <>
+                    <NavLink
+                      to="/welcome-trial"
+                      onClick={() => setMenuOpen(false)}
+                      className="block px-4 py-2 text-sm text-slate-700 hover:bg-slate-50"
+                    >
+                      Activar prueba
+                    </NavLink>
+                    <NavLink
+                      to="/subscription-plans"
+                      onClick={() => setMenuOpen(false)}
+                      className="block px-4 py-2 text-sm font-medium text-dental-700 hover:bg-dental-50"
+                    >
+                      Comprar plan
+                    </NavLink>
+                  </>
+                ) : null}
 
                 <hr className="my-1 border-slate-200" />
 

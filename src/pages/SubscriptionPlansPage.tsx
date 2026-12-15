@@ -51,6 +51,9 @@ export function SubscriptionPlansPage() {
             <Link to="/demo" className="btn-secondary px-4 py-2 text-sm">
               Ver demo
             </Link>
+            <Link to="/welcome-trial" className="btn-secondary px-4 py-2 text-sm">
+              Activar prueba
+            </Link>
           </div>
         </div>
 

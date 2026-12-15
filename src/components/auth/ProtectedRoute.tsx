@@ -6,16 +6,16 @@ import { LandingPage } from '@/pages/LandingPage'
 import { LoginPage } from '@/pages/LoginPage'
 import { ResetPasswordPage } from '@/pages/ResetPasswordPage'
 import { clearStoredApiAuth, getStoredApiAuth } from '@/services/apiAuthService'
-import { accessTier } from '@/utils/subscriptionAccess'
-
-function normalizePath(pathname: string) {
-  return pathname.replace(/\/+$/, '') || '/'
-}
+import {
+  accessTier,
+  isUnpaidSessionAllowedPath,
+  normalizeAppPath,
+} from '@/utils/subscriptionAccess'
 
 export function ProtectedRoute() {
   const { user, isLoading } = useAuth()
   const location = useLocation()
-  const path = normalizePath(location.pathname)
+  const path = normalizeAppPath(location.pathname)
   const apiAuth = getStoredApiAuth()
   const hasStoredToken = Boolean(localStorage.getItem('doctorSEO_token'))
   const hasApiSession = Boolean(apiAuth?.token && apiAuth.user)
@@ -73,10 +73,9 @@ export function ProtectedRoute() {
     )
   }
 
-  // Sin prueba vigente ni plan pagado: no hay historias clínicas.
-  // El estado guardado en el navegador no abre el consultorio por sí solo.
-  const unpaidAllowed = path === '/welcome-trial' || path === '/suscripcion'
-  if (accessTier(apiAuth?.user) === 'none' && !unpaidAllowed) {
+  // Sin prueba/plan: bloquea historias clínicas, pero no onboarding ni checkout.
+  // Evita bucles: rutas de demo/planes/prueba/perfil/suscripción quedan abiertas.
+  if (accessTier(apiAuth?.user) === 'none' && !isUnpaidSessionAllowedPath(path)) {
     return <Navigate to="/demo" replace />
   }
 

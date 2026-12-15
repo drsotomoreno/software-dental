@@ -2,11 +2,17 @@ import { useState } from 'react'
 import { Link, useNavigate } from 'react-router-dom'
 import { APP_INITIALS, APP_NAME } from '@/constants/branding'
 import { useAuth } from '@/contexts/AuthContext'
+import { BoldCheckoutButton } from '@/components/BoldCheckoutButton'
 import { FiscalProfileSelector } from '@/components/onboarding'
 import { persistClinicPerfilFiscal } from '@/services/fiscalProfileService'
 import { getStoredApiAuth } from '@/services/apiAuthService'
 import { getBillingModalitySettings } from '@/services/billingModalityService'
-import { activateRethusTrial, PAID_PLANS, TRIAL_DAYS } from '@/services/subscriptionService'
+import {
+  activateRethusTrial,
+  isBoldCheckoutPlan,
+  PAID_PLANS,
+  TRIAL_DAYS,
+} from '@/services/subscriptionService'
 import {
   SUBSCRIPTION_PURCHASES_DISABLED_MESSAGE,
   SUBSCRIPTION_PURCHASES_ENABLED,
@@ -168,49 +174,77 @@ export function WelcomeTrialPage() {
           <p className="mb-4 rounded-xl border border-amber-300 bg-amber-50 px-4 py-3 text-sm text-amber-950">
             {SUBSCRIPTION_PURCHASES_DISABLED_MESSAGE}
           </p>
-        ) : null}
+        ) : (
+          <p className="mb-4 text-sm text-slate-600">
+            Puede activar la prueba arriba o comprar un plan aquí (incluido Plan Pioneros) con Bold,
+            sin salir de esta cuenta.
+          </p>
+        )}
         <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-4">
-          {PAID_PLANS.map((plan) => (
-            <article
-              key={plan.id}
-              className={`flex flex-col rounded-2xl border bg-white p-5 shadow-sm ${
-                plan.featured ? 'border-dental-600 ring-2 ring-dental-200' : 'border-slate-200'
-              }`}
-            >
-              {plan.featured && (
-                <p className="mb-2 text-xs font-semibold uppercase tracking-wide text-dental-700">
-                  El más elegido
-                </p>
-              )}
-              <h3 className="text-lg font-bold text-slate-900">{plan.name}</h3>
-              <p className="mt-2 text-sm leading-relaxed text-slate-600">{plan.blurb}</p>
-              <p className="mt-3 text-2xl font-bold text-dental-700">
-                {plan.priceLabel}
-                {plan.period ? (
-                  <span className="text-sm font-normal text-slate-500"> {plan.period}</span>
-                ) : null}
-              </p>
-              <ul className="mt-4 flex-1 space-y-2 text-sm text-slate-600">
-                {plan.features.map((feature) => (
-                  <li key={feature} className="flex gap-2">
-                    <span className="text-green-600">✓</span>
-                    <span>{feature}</span>
-                  </li>
-                ))}
-              </ul>
-              <button
-                type="button"
-                disabled
-                className={`mt-5 w-full cursor-not-allowed opacity-70 ${plan.featured ? 'btn-primary' : 'btn-secondary'}`}
+          {PAID_PLANS.map((plan) => {
+            const boldReady = SUBSCRIPTION_PURCHASES_ENABLED && isBoldCheckoutPlan(plan.id)
+            return (
+              <article
+                key={plan.id}
+                className={`flex flex-col rounded-2xl border bg-white p-5 shadow-sm ${
+                  plan.featured ? 'border-dental-600 ring-2 ring-dental-200' : 'border-slate-200'
+                }`}
               >
-                Compra próximamente
-              </button>
-            </article>
-          ))}
+                {plan.featured && (
+                  <p className="mb-2 text-xs font-semibold uppercase tracking-wide text-dental-700">
+                    El más elegido
+                  </p>
+                )}
+                <h3 className="text-lg font-bold text-slate-900">{plan.name}</h3>
+                <p className="mt-2 text-sm leading-relaxed text-slate-600">{plan.blurb}</p>
+                <p className="mt-3 text-2xl font-bold text-dental-700">
+                  {plan.priceLabel}
+                  {plan.period ? (
+                    <span className="text-sm font-normal text-slate-500"> {plan.period}</span>
+                  ) : null}
+                </p>
+                <ul className="mt-4 flex-1 space-y-2 text-sm text-slate-600">
+                  {plan.features.map((feature) => (
+                    <li key={feature} className="flex gap-2">
+                      <span className="text-green-600">✓</span>
+                      <span>{feature}</span>
+                    </li>
+                  ))}
+                </ul>
+                <div className="mt-5">
+                  {boldReady ? (
+                    <BoldCheckoutButton
+                      planId={plan.id}
+                      planName={plan.name}
+                      label={plan.cta}
+                      className={`inline-flex w-full items-center justify-center rounded-lg px-4 py-2.5 text-sm font-medium disabled:cursor-not-allowed disabled:opacity-60 ${
+                        plan.featured
+                          ? 'bg-dental-600 text-white hover:bg-dental-700'
+                          : 'bg-slate-800 text-white hover:bg-slate-900'
+                      }`}
+                    />
+                  ) : (
+                    <Link
+                      to={`/subscription-plans?plan=${encodeURIComponent(plan.id)}`}
+                      className={`inline-flex w-full items-center justify-center rounded-lg px-4 py-2.5 text-sm font-medium ${
+                        plan.featured ? 'btn-primary' : 'btn-secondary'
+                      }`}
+                    >
+                      Ver plan
+                    </Link>
+                  )}
+                </div>
+              </article>
+            )
+          })}
         </div>
         <p className="mt-4 text-center text-sm text-slate-500">
           <Link to="/subscription-plans" className="font-semibold text-dental-700 hover:underline">
-            Ver detalle de tarifas
+            Ver detalle de tarifas y checkout Bold
+          </Link>
+          {' · '}
+          <Link to="/demo" className="font-semibold text-dental-700 hover:underline">
+            Volver a la demo
           </Link>
         </p>
       </div>
