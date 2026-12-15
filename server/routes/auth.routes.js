@@ -86,6 +86,7 @@ router.post('/login', async (req, res) => {
         success: false,
         ok: false,
         error: result.error,
+        code: result.code || undefined,
         estado_pago: result.estado_pago,
         requiresPayment: result.requiresPayment ?? false,
         user: result.user,

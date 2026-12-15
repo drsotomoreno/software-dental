@@ -1,9 +1,15 @@
 import { useState } from 'react'
-import { Link } from 'react-router-dom'
+import { Link, useSearchParams } from 'react-router-dom'
 import { APP_INITIALS, APP_NAME } from '@/constants/branding'
 
 export function ForgotPasswordPage() {
-  const [email, setEmail] = useState('')
+  const [searchParams] = useSearchParams()
+  const [email, setEmail] = useState(() => {
+    const fromQuery = String(searchParams.get('email') || '')
+      .trim()
+      .toLowerCase()
+    return fromQuery.includes('@') ? fromQuery : ''
+  })
   const [submitting, setSubmitting] = useState(false)
   const [error, setError] = useState('')
   const [sent, setSent] = useState(false)

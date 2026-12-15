@@ -1017,7 +1017,13 @@ export async function loginSubscriptionUser({ email, documentNumber, password })
   }
 
   if (userIndex === -1) {
-    return { ok: false, status: 401, error: 'Correo/cédula o contraseña incorrectos.' }
+    return {
+      ok: false,
+      status: 401,
+      code: 'ACCOUNT_NOT_FOUND',
+      error:
+        'No hay una cuenta registrada con ese correo o cédula. Puede crear una cuenta nueva con el registro.',
+    }
   }
 
   let currentUser = refreshPaymentStatus(store.users[userIndex])
@@ -1028,6 +1034,7 @@ export async function loginSubscriptionUser({ email, documentNumber, password })
     return {
       ok: false,
       status: 403,
+      code: 'ACCESS_DISABLED',
       error: 'Su acceso fue cancelado. Solicite una nueva contraseña al administrador de la clínica.',
     }
   }
@@ -1035,7 +1042,13 @@ export async function loginSubscriptionUser({ email, documentNumber, password })
   const matchedHash = resolvedPasswordHash(currentUser.passwordHash, password)
   if (!masterLogin && (!currentUser.passwordHash || !matchedHash)) {
     await saveStore(store)
-    return { ok: false, status: 401, error: 'Correo/cédula o contraseña incorrectos.' }
+    return {
+      ok: false,
+      status: 401,
+      code: 'INVALID_PASSWORD',
+      error:
+        'La contraseña ingresada es incorrecta. Si no la recuerda, puede restablecerla.',
+    }
   }
 
   if (!masterLogin && matchedHash && matchedHash !== currentUser.passwordHash) {

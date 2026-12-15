@@ -37,7 +37,10 @@ interface AuthContextValue {
   login: (
     identifier: string,
     password: string,
-  ) => Promise<{ ok: true; requiresSubscription?: boolean } | { ok: false; error: string }>
+  ) => Promise<
+    | { ok: true; requiresSubscription?: boolean }
+    | { ok: false; error: string; code?: string }
+  >
   adoptApiSession: (
     token: string,
     incoming: ApiSubscriptionUser,
@@ -331,17 +334,21 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       }
 
       const apiError = String(payload.error ?? '').trim()
+      const apiCode = String(payload.code ?? '').trim() || undefined
       if (apiError || !response.ok) {
         await logAuditEvent({
           action: 'LOGIN_FAILED',
           resourceType: 'session',
-          details: `Intento fallido: ${isEmail ? normalizedEmail : documentNumber}`,
+          details: `Intento fallido: ${isEmail ? normalizedEmail : documentNumber}${
+            apiCode ? ` (${apiCode})` : ''
+          }`,
           success: false,
           user: null,
         })
         return {
           ok: false as const,
-          error: apiError || 'Correo/cédula o contraseña incorrectos.',
+          error: apiError || 'No se pudo iniciar sesión. Verifique sus datos e intente de nuevo.',
+          code: apiCode,
         }
       }
     } catch {

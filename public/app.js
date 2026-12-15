@@ -527,8 +527,17 @@
       }
 
       if (!response.ok || !isLoginSuccess(payload)) {
-        logError('login fallido', { status: response.status, payload })
-        showMessage(payload.error || 'Correo o contraseña incorrectos.', 'error')
+        logError('login fallido', { status: response.status, code: payload.code || null })
+        const code = String(payload.code || '')
+        let fallback = 'No se pudo iniciar sesión. Verifique sus datos e intente de nuevo.'
+        if (code === 'INVALID_PASSWORD') {
+          fallback =
+            'La contraseña ingresada es incorrecta. Si no la recuerda, use «Olvidé mi contraseña».'
+        } else if (code === 'ACCOUNT_NOT_FOUND') {
+          fallback =
+            'No hay una cuenta registrada con ese correo o cédula. Puede crear una cuenta nueva.'
+        }
+        showMessage(payload.error || fallback, 'error')
         return false
       }
 

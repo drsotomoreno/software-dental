@@ -80,6 +80,8 @@ export function LoginPage() {
   const [emailCode, setEmailCode] = useState('')
   const [resendLeft, setResendLeft] = useState(0)
   const [error, setError] = useState('')
+  /** Código del API: ACCOUNT_NOT_FOUND | INVALID_PASSWORD | … */
+  const [loginErrorCode, setLoginErrorCode] = useState<string | null>(null)
   const [info, setInfo] = useState('')
   const [submitting, setSubmitting] = useState(false)
   const [switchingAccount, setSwitchingAccount] = useState(false)
@@ -113,6 +115,7 @@ export function LoginPage() {
   const switchMode = (next: AuthMode) => {
     setMode(next)
     setError('')
+    setLoginErrorCode(null)
     setInfo('')
     if (next !== 'verify') {
       setPendingId('')
@@ -124,11 +127,13 @@ export function LoginPage() {
   const handleLogin = async (e: React.FormEvent) => {
     e.preventDefault()
     setError('')
+    setLoginErrorCode(null)
     setSubmitting(true)
     const result = await login(email, password.trim())
     setSubmitting(false)
     if (!result.ok) {
       setError(result.error)
+      setLoginErrorCode(result.code || null)
       return
     }
     const sessionUser = getStoredApiAuth()?.user
@@ -347,7 +352,13 @@ export function LoginPage() {
                 autoComplete="username"
                 required
                 value={email}
-                onChange={(e) => setEmail(e.target.value)}
+                onChange={(e) => {
+                  setEmail(e.target.value)
+                  if (error || loginErrorCode) {
+                    setError('')
+                    setLoginErrorCode(null)
+                  }
+                }}
                 className="input-field"
                 placeholder="correo@ejemplo.com o cédula"
               />
@@ -370,7 +381,13 @@ export function LoginPage() {
                 autoComplete="current-password"
                 required
                 value={password}
-                onChange={(e) => setPassword(e.target.value)}
+                onChange={(e) => {
+                  setPassword(e.target.value)
+                  if (error || loginErrorCode) {
+                    setError('')
+                    setLoginErrorCode(null)
+                  }
+                }}
                 placeholder="••••••••"
               />
             </div>
@@ -385,7 +402,33 @@ export function LoginPage() {
               <p className="rounded-lg bg-emerald-50 px-3 py-2 text-sm text-emerald-800">{info}</p>
             )}
             {error && (
-              <p className="rounded-lg bg-red-50 px-3 py-2 text-sm text-red-700">{error}</p>
+              <div
+                className="space-y-3 rounded-lg bg-red-50 px-3 py-3 text-sm text-red-800"
+                role="alert"
+              >
+                <p className="font-medium text-red-900">{error}</p>
+                {loginErrorCode === 'INVALID_PASSWORD' ? (
+                  <Link
+                    to={
+                      email.trim().includes('@')
+                        ? `/forgot-password?email=${encodeURIComponent(email.trim().toLowerCase())}`
+                        : '/forgot-password'
+                    }
+                    className="inline-flex w-full items-center justify-center rounded-lg bg-white px-3 py-2 text-sm font-semibold text-dental-800 ring-1 ring-dental-200 hover:bg-dental-50"
+                  >
+                    Restablecer contraseña
+                  </Link>
+                ) : null}
+                {loginErrorCode === 'ACCOUNT_NOT_FOUND' ? (
+                  <button
+                    type="button"
+                    onClick={() => switchMode('register')}
+                    className="inline-flex w-full items-center justify-center rounded-lg bg-white px-3 py-2 text-sm font-semibold text-dental-800 ring-1 ring-dental-200 hover:bg-dental-50"
+                  >
+                    Crear cuenta / Registrarse
+                  </button>
+                ) : null}
+              </div>
             )}
 
             <button type="submit" disabled={submitting} className="btn-primary w-full">
