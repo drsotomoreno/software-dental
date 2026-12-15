@@ -24,6 +24,7 @@ import {
   normalizeCustomMaxAssistants,
   normalizePaidPlanId,
 } from '../../shared/subscriptionPlans.js'
+import { hasActivePaidSubscription } from '../../shared/whatsappPackages.js'
 import { readClinicAssistantLimit } from './clinicAssistantLimit.js'
 import { readDurableJson, writeDurableJson, withPgClient } from './durableStore.js'
 import {
@@ -2140,6 +2141,58 @@ export async function updateUserWhatsAppFields({
   return { ok: true, user: sanitizeUser(updated) }
 }
 
+/**
+ * Reserva el slot de WhatsApp de onboarding (no-pago) de forma idempotente.
+ * Ámbito plataforma/superadmin (captación): no implica clínica ni saldos de
+ * recordatorios/chatbot. Si ya se envió o el usuario tiene plan pago → skip.
+ */
+export async function claimOnboardingWhatsappSent(userId) {
+  const store = await loadStore()
+  const index = store.users.findIndex((user) => String(user.id) === String(userId || ''))
+  if (index === -1) return { ok: false, code: 'USER_NOT_FOUND' }
+
+  let current = refreshPaymentStatus(store.users[index])
+  store.users[index] = current
+
+  if (hasActivePaidSubscription(current)) {
+    await saveStore(store)
+    return { ok: false, code: 'PAID_SUBSCRIPTION', user: sanitizeUser(current) }
+  }
+  if (current.onboarding_whatsapp_sent_at) {
+    await saveStore(store)
+    return { ok: false, code: 'ALREADY_SENT', user: sanitizeUser(current) }
+  }
+
+  const nowIso = new Date().toISOString()
+  current = {
+    ...current,
+    onboarding_whatsapp_sent_at: nowIso,
+    updatedAt: nowIso,
+  }
+  store.users[index] = current
+  await saveStore(store)
+  return { ok: true, user: current, sentAt: nowIso }
+}
+
+/**
+ * Libera el claim de onboarding plataforma/superadmin si Meta rechazó el envío
+ * (permite reintento). No afecta créditos de clínica.
+ */
+export async function releaseOnboardingWhatsappSent(userId) {
+  const store = await loadStore()
+  const index = store.users.findIndex((user) => String(user.id) === String(userId || ''))
+  if (index === -1) return { ok: false, code: 'USER_NOT_FOUND' }
+  const current = store.users[index]
+  if (!current.onboarding_whatsapp_sent_at) return { ok: true, cleared: false }
+  store.users[index] = {
+    ...current,
+    onboarding_whatsapp_sent_at: null,
+    updatedAt: new Date().toISOString(),
+  }
+  await saveStore(store)
+  return { ok: true, cleared: true }
+}
+
 function sanitizeUser(user) {
   const trialLimited = user.estado_pago === 'prueba' && isSubscriptionActive(user)
   const names = splitPersonName({
@@ -2199,6 +2252,7 @@ function sanitizeUser(user) {
     whatsapp_activation_pending: Boolean(
       user.whatsapp_activation_token && user.whatsapp_verified !== true,
     ),
+    onboarding_whatsapp_sent_at: user.onboarding_whatsapp_sent_at || null,
     perfilFiscal: normalizePerfilFiscal(user.perfilFiscal),
     providerNit: user.providerNit ?? '',
     repsCode: user.repsCode ?? '',

@@ -34,6 +34,7 @@ import {
   checkWhatsAppNumberExists,
   voidSendWelcomeWhatsAppInBackground,
 } from '../services/whatsapp.service.js'
+import { voidSendUnpaidOnboardingWhatsappInBackground } from '../services/whatsappOnboarding.service.js'
 import { FAKE_OR_INVALID_MOBILE_ERROR } from '../../shared/mobilePhone.js'
 
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/
@@ -367,6 +368,12 @@ export async function completeRegister(req, res) {
       phoneNumber: phoneDigits,
       nombre: pending.nombre,
     })
+
+    // Captación WhatsApp EXCLUSIVA de plataforma/superadmin (Meta HSM en línea
+    // plataforma). No es función de clínica: no debita reminders_balance ni
+    // chatbot_sessions_balance. Idempotente vía onboarding_whatsapp_sent_at;
+    // no bloquea el alta ni altera Evolution / wa.me.
+    voidSendUnpaidOnboardingWhatsappInBackground(created.user)
 
     return res.status(200).json({
       success: true,
