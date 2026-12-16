@@ -1,0 +1,64 @@
+# READ-ONLY: conteo de citas por día (activo/borrado) cerca de una fecha.
+name: Diag Agenda Days
+
+on:
+  workflow_dispatch:
+    inputs:
+      around_day:
+        description: 'Día de referencia (YYYY-MM-DD)'
+        required: true
+        default: '2026-12-17'
+
+permissions:
+  contents: read
+
+jobs:
+  diag:
+    name: Day inventory readonly
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - name: SSH day counts
+        uses: appleboy/ssh-action@0ff4204d59e8e51228ff73bce53f80d53301dee2 # v1.2.5
+        with:
+          host: ${{ secrets.EC2_HOST }}
+          username: ${{ secrets.EC2_USER }}
+          key: ${{ secrets.EC2_SSH_KEY }}
+          command_timeout: 6m
+          script: |
+            set -euo pipefail
+            APP_DIR="/home/ubuntu/software-dental"
+            [[ -f "$APP_DIR/server.js" ]] || APP_DIR="/var/www/mihistoriadental"
+            SYNC="$APP_DIR/server/data/clinical-sync.json"
+            test -f "$SYNC"
+            AROUND="${{ github.event.inputs.around_day }}"
+            SYNC="$SYNC" AROUND="$AROUND" node --max-old-space-size=1536 <<'NODE'
+            const fs = require('fs')
+            const sync = process.env.SYNC
+            const around = process.env.AROUND
+            const j = JSON.parse(fs.readFileSync(sync, 'utf8'))
+            const clinics = j.clinics || {}
+            const report = { around, clinics: {} }
+            for (const [cid, clinic] of Object.entries(clinics)) {
+              const byDay = {}
+              for (const apt of Object.values(clinic.appointments || {})) {
+                const p = apt?.payload && typeof apt.payload === 'object' ? apt.payload : {}
+                const day = String(p.startTime || apt.startTime || '').slice(0, 10)
+                if (!day) continue
+                byDay[day] = byDay[day] || { active: 0, deleted: 0 }
+                if (apt.deletedAt || p.deletedAt) byDay[day].deleted++
+                else byDay[day].active++
+              }
+              const days = Object.keys(byDay).sort()
+              const near = days.filter((d) => d >= '2026-12-14' && d <= '2026-12-22')
+              report.clinics[cid] = {
+                appointmentTotal: Object.keys(clinic.appointments || {}).length,
+                focusDay: byDay[around] || { active: 0, deleted: 0 },
+                nearDays: Object.fromEntries(near.map((d) => [d, byDay[d]])),
+                allRecent: Object.fromEntries(days.slice(-20).map((d) => [d, byDay[d]])),
+              }
+            }
+            console.log('AGENDA_DAYS_JSON_BEGIN')
+            console.log(JSON.stringify(report, null, 2))
+            console.log('AGENDA_DAYS_JSON_END')
+            NODE
