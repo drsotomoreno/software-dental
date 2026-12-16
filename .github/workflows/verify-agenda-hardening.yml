@@ -30,9 +30,16 @@ jobs:
             echo "APP_DIR=$APP_DIR DIST=$DIST"
 
             echo "==== 1) Live dist markers ===="
-            JS=$(ls "$DIST"/assets/ClinicalApp-*.js 2>/dev/null | head -1 || true)
-            [[ -n "$JS" ]] || JS=$(ls "$DIST"/assets/*.js 2>/dev/null | head -1)
-            echo "JS=$JS"
+            # Prefer the ClinicalApp chunk referenced by index.html (not alphabetical ls).
+            INDEX_HTML="$DIST/index.html"
+            REF=$(grep -oE 'assets/ClinicalApp-[A-Za-z0-9_-]+\.js' "$INDEX_HTML" 2>/dev/null | head -1 || true)
+            if [[ -n "$REF" && -f "$DIST/$REF" ]]; then
+              JS="$DIST/$REF"
+            else
+              JS=$(ls -t "$DIST"/assets/ClinicalApp-*.js 2>/dev/null | head -1 || true)
+            fi
+            [[ -n "$JS" ]] || JS=$(ls -t "$DIST"/assets/*.js 2>/dev/null | head -1)
+            echo "JS=$JS REF=${REF:-none}"
             check_marker() {
               local label="$1"
               local needle="$2"
@@ -47,6 +54,20 @@ jobs:
             check_marker mhdDecryptFailed '__mhdDecryptFailed'
             check_marker Revise_la_fecha 'Revise la fecha'
             check_marker Esta_cita_queda 'Esta cita queda'
+            # Fail if the live ClinicalApp lacks hardening UI markers.
+            require_marker() {
+              local label="$1"
+              local needle="$2"
+              local n
+              n=$(grep -aoF "$needle" "$JS" 2>/dev/null | wc -l | tr -d ' ' || true)
+              if [[ "${n:-0}" -lt 1 ]]; then
+                echo "FAIL_MARKER_${label}"
+                exit 5
+              fi
+            }
+            require_marker Citas_eliminadas 'Citas eliminadas'
+            require_marker localCalendarDateYmd 'localCalendarDateYmd'
+            require_marker Revise_la_fecha 'Revise la fecha'
 
             echo "==== 2) Dec15 appointments in clinical-sync ===="
             SYNC="$APP_DIR/server/data/clinical-sync.json"
@@ -112,7 +133,106 @@ jobs:
                 deleted15,
               }, null, 2))
               if (active15 < 13) process.exit(4)
+
+              // ==== 5) Restore smoke via /api/sync/clinical (papelera) ====
+              // Prefer an already-deleted apt in last 30d; else soft-delete+restore one Dec-19 apt.
+              const now = Date.now()
+              const dayOf = (apt) => String((apt.payload || apt).startTime || '').slice(0, 10)
+              const isDel = (apt) => Boolean(apt.deletedAt || (apt.payload || {}).deletedAt)
+              const stamp = (apt) => Date.parse(String(apt.deletedAt || (apt.payload || {}).deletedAt || apt.updatedAt || ''))
+              let candidate = apts.find((apt) => {
+                if (!isDel(apt)) return false
+                const t = stamp(apt)
+                if (!Number.isFinite(t)) return true
+                return now - t <= 30 * 24 * 60 * 60 * 1000
+              })
+              let mode = 'restore_existing'
+              if (!candidate) {
+                candidate = apts.find((apt) => !isDel(apt) && dayOf(apt) === '2026-12-19')
+                mode = 'soft_delete_then_restore'
+              }
+              if (!candidate?.syncId) {
+                console.log(JSON.stringify({ restoreSmoke: 'SKIP_NO_CANDIDATE' }))
+                return
+              }
+              const authH = {
+                Authorization: `Bearer ${token}`,
+                Accept: 'application/json',
+                'Content-Type': 'application/json',
+                'X-Client-Email': email,
+              }
+              const basePayload = { ...(candidate.payload || candidate) }
+              delete basePayload.deletedAt
+              const syncId = candidate.syncId
+              if (mode === 'soft_delete_then_restore') {
+                const delAt = new Date().toISOString()
+                const delBody = {
+                  appointments: [{
+                    syncId,
+                    updatedAt: delAt,
+                    deletedAt: delAt,
+                    payload: {
+                      ...basePayload,
+                      deletedAt: delAt,
+                      explicitDelete: true,
+                      deleteSource: 'verify_smoke',
+                      updatedAt: delAt,
+                    },
+                    explicitDelete: true,
+                    deleteSource: 'verify_smoke',
+                  }],
+                }
+                const delRes = await fetch(`${base}/api/sync/clinical`, {
+                  method: 'POST', headers: authH, body: JSON.stringify(delBody),
+                })
+                const delJ = await delRes.json().catch(() => ({}))
+                console.log(JSON.stringify({
+                  restoreSmoke: 'soft_delete',
+                  status: delRes.status,
+                  ok: delJ.ok === true || delJ.success === true,
+                  syncId,
+                  day: dayOf(candidate),
+                }))
+                if (!(delJ.ok === true || delJ.success === true)) process.exit(6)
+              }
+              const restoredAt = new Date().toISOString()
+              const restorePayload = { ...basePayload, updatedAt: restoredAt }
+              delete restorePayload.deletedAt
+              delete restorePayload.explicitDelete
+              delete restorePayload.deleteSource
+              delete restorePayload.deletedByUserId
+              delete restorePayload.deletedBySessionId
+              delete restorePayload.deleteTimestamp
+              const restoreBody = {
+                appointments: [{
+                  syncId,
+                  updatedAt: restoredAt,
+                  payload: restorePayload,
+                }],
+              }
+              const restRes = await fetch(`${base}/api/sync/clinical`, {
+                method: 'POST', headers: authH, body: JSON.stringify(restoreBody),
+              })
+              const restJ = await restRes.json().catch(() => ({}))
+              const pull2 = await fetch(`${base}/api/sync/pull?full=0`, { headers: authH })
+              const pj2 = await pull2.json().catch(() => ({}))
+              const apts2 = Array.isArray(pj2.appointments) ? pj2.appointments : []
+              const after = apts2.find((a) => a.syncId === syncId)
+              const stillDeleted = Boolean(after?.deletedAt || (after?.payload || {}).deletedAt)
+              console.log(JSON.stringify({
+                restoreSmoke: mode,
+                status: restRes.status,
+                ok: restJ.ok === true || restJ.success === true,
+                syncId,
+                day: dayOf(candidate),
+                activeAfterRestore: Boolean(after) && !stillDeleted,
+              }))
+              if (!(restJ.ok === true || restJ.success === true) || stillDeleted) process.exit(7)
             })().catch((e) => { console.error(e); process.exit(1) })
             NODE
+
+            echo "==== 5b) PM2 logs after restore smoke ===="
+            pm2 logs software-dental --lines 80 --nostream 2>/dev/null | \
+              grep -E '\[Sync\] appointments|tombstoneAppointment|restoreTombstoned|verify_smoke' | tail -n 20 || true
 
             echo "VERIFY_AGENDA_HARDENING_OK"
