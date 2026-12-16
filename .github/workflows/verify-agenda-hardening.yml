@@ -1,0 +1,108 @@
+# Verificación post-deploy: assets UI + citas 15-dic + logs sync (sin PII).
+name: Verify Agenda Hardening
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    name: Assets + Dec15 + logs
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - name: SSH verify
+        uses: appleboy/ssh-action@0ff4204d59e8e51228ff73bce53f80d53301dee2
+        with:
+          host: ${{ secrets.EC2_HOST }}
+          username: ${{ secrets.EC2_USER }}
+          key: ${{ secrets.EC2_SSH_KEY }}
+          command_timeout: 10m
+          script: |
+            set -euo pipefail
+            APP_DIR="/home/ubuntu/software-dental"
+            [[ -f "$APP_DIR/server.js" ]] || APP_DIR="/var/www/mihistoriadental"
+            CANONICAL="/var/www/mihistoriadental"
+            DIST="$CANONICAL/dist"
+            [[ -d "$DIST" ]] || DIST="$APP_DIR/dist"
+            echo "APP_DIR=$APP_DIR DIST=$DIST"
+
+            echo "==== 1) Live dist markers ===="
+            JS=$(ls "$DIST"/assets/ClinicalApp-*.js 2>/dev/null | head -1 || true)
+            [[ -n "$JS" ]] || JS=$(ls "$DIST"/assets/*.js 2>/dev/null | head -1)
+            echo "JS=$JS"
+            for needle in 'Citas eliminadas' 'dateDiffersFromToday' 'localCalendarDateYmd' 'DeletedAppointments' 'resolveAppointmentFormDate' '__mhdDecryptFailed'; do
+              n=$(grep -aoF "$needle" "$JS" 2>/dev/null | wc -l | tr -d ' ')
+              echo "MARKER_$needle=$n"
+            done
+
+            echo "==== 2) Dec15 appointments in clinical-sync ===="
+            SYNC="$APP_DIR/server/data/clinical-sync.json"
+            test -f "$SYNC"
+            node --max-old-space-size=1536 <<NODE
+            const fs = require('fs')
+            const CANON = 'clinic:doctormauriciosoto@gmail.com'
+            const j = JSON.parse(fs.readFileSync(process.env.SYNC || '$SYNC', 'utf8'))
+            const clinic = j.clinics[CANON]
+            let active15 = 0, deleted15 = 0, active19 = 0
+            for (const apt of Object.values(clinic?.appointments || {})) {
+              const p = apt.payload || {}
+              const day = String(p.startTime || apt.startTime || '').slice(0, 10)
+              const del = Boolean(apt.deletedAt || p.deletedAt)
+              if (day === '2026-12-15') del ? deleted15++ : active15++
+              if (day === '2026-12-19' && !del) active19++
+            }
+            console.log(JSON.stringify({ active15, deleted15, active19 }, null, 2))
+            if (active15 < 13) process.exit(3)
+            NODE
+
+            echo "==== 3) PM2 logs: Sync appointments / tombstone ===="
+            pm2 logs software-dental --lines 400 --nostream 2>/dev/null | \
+              grep -E '\[Sync\] appointments|tombstoneAppointment|restoreTombstoned' | tail -n 40 || true
+
+            echo "==== 4) HTTP smoke login+pull appointments focus ===="
+            set -a
+            # shellcheck disable=SC1091
+            [[ -f "$APP_DIR/.env" ]] && . "$APP_DIR/.env"
+            set +a
+            PORT="${PORT:-3000}"
+            node <<'NODE'
+            const email = 'doctormauriciosoto@gmail.com'
+            const password = String(process.env.SUPERADMIN_PASSWORD || '').trim()
+            if (!password) { console.log('SKIP_LOGIN=no_password'); process.exit(0) }
+            const base = `http://127.0.0.1:${process.env.PORT || 3000}`
+            ;(async () => {
+              const login = await fetch(`${base}/api/login`, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+                body: JSON.stringify({ email, password }),
+              })
+              const lj = await login.json().catch(() => ({}))
+              const token = lj.token || lj.accessToken
+              if (!token) { console.log('LOGIN_FAIL', login.status); process.exit(2) }
+              const pull = await fetch(`${base}/api/sync/pull?full=0`, {
+                headers: { Authorization: `Bearer ${token}`, Accept: 'application/json', 'X-Client-Email': email },
+              })
+              const pj = await pull.json().catch(() => ({}))
+              const apts = Array.isArray(pj.appointments) ? pj.appointments : []
+              let active15 = 0, deleted15 = 0
+              for (const apt of apts) {
+                const p = apt.payload || apt
+                const day = String(p.startTime || '').slice(0, 10)
+                if (day !== '2026-12-15') continue
+                if (apt.deletedAt || p.deletedAt) deleted15++; else active15++
+              }
+              console.log(JSON.stringify({
+                pullStatus: pull.status,
+                slim: pj.slim === true,
+                appointmentCount: apts.length,
+                active15,
+                deleted15,
+              }, null, 2))
+              if (active15 < 13) process.exit(4)
+            })().catch((e) => { console.error(e); process.exit(1) })
+            NODE
+
+            echo "VERIFY_AGENDA_HARDENING_OK"
