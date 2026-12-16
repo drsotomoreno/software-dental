@@ -1651,6 +1651,7 @@ export function AgendaScheduler() {
         selection={slotSelection}
         editingAppointment={editingAppointment}
         columns={gridColumns}
+        agendaDate={currentDate}
         onClose={handleModalClose}
         onSubmit={handleAppointmentSubmit}
       />

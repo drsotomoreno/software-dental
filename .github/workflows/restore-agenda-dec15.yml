@@ -1,0 +1,158 @@
+# Restaura citas soft-deleted del 2026-12-15 + audita Nginx (08:19–08:20 Bogotá).
+# NO toca .bak-20261112 / .bak-20261113-*.
+name: Restore Agenda Dec15 + Audit Deletes
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  restore-and-audit:
+    name: Audit Nginx + restore Dec15
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: SSH audit and restore
+        uses: appleboy/ssh-action@0ff4204d59e8e51228ff73bce53f80d53301dee2 # v1.2.5
+        with:
+          host: ${{ secrets.EC2_HOST }}
+          username: ${{ secrets.EC2_USER }}
+          key: ${{ secrets.EC2_SSH_KEY }}
+          command_timeout: 12m
+          script: |
+            set -euo pipefail
+            CANONICAL="/var/www/mihistoriadental"
+            APP_DIR="/home/ubuntu/software-dental"
+            [[ -f "$APP_DIR/server.js" ]] || APP_DIR="$CANONICAL"
+
+            echo "==== 1) AUDIT Nginx / sync deletes 08:19-08:20 America/Bogota (13:19-13:20 UTC) ===="
+            echo "HOST=$(hostname) UTC=$(date -u +%Y-%m-%dT%H:%M:%SZ) BOGOTA=$(TZ=America/Bogota date +%Y-%m-%dT%H:%M:%S%z)"
+
+            # Ventana: 2026-12-16 13:19:00Z .. 13:21:00Z (margen de 1 min)
+            for log in /var/log/nginx/access.log /var/log/nginx/access.log.1 /var/log/nginx/mihistoriadental.access.log; do
+              if [[ -f "$log" ]]; then
+                echo "NGINX_LOG=$log bytes=$(stat -c%s "$log")"
+              fi
+            done
+
+            python3 - <<'PY'
+            import glob, re, os
+            from datetime import datetime, timezone
+
+            start = datetime(2026, 12, 16, 13, 19, 0, tzinfo=timezone.utc)
+            end = datetime(2026, 12, 16, 13, 21, 0, tzinfo=timezone.utc)
+
+            # Common log / combined; also try ISO
+            months = {m:i for i,m in enumerate(["Jan","Feb","Mar","Apr","May","Jun","Jul","Aug","Sep","Oct","Nov","Dec"],1)}
+            clf = re.compile(
+                r'^(?P<ip>\S+) \S+ \S+ \[(?P<d>\d{2})/(?P<mon>[A-Za-z]{3})/(?P<y>\d{4}):(?P<h>\d{2}):(?P<mi>\d{2}):(?P<s>\d{2}) (?P<tz>[+\-]\d{4})\] '
+                r'"(?P<method>\S+) (?P<path>\S+)[^"]*" (?P<status>\d+) (?P<size>\S+) "(?P<ref>[^"]*)" "(?P<ua>[^"]*)"'
+            )
+
+            paths_of_interest = ("/api/sync/clinical", "/api/sync/push", "/api/sync/", "/api/login")
+            hits = []
+            candidates = []
+            for pattern in (
+                "/var/log/nginx/access.log*",
+                "/var/log/nginx/*.access.log*",
+                "/var/log/nginx/mihistoriadental*",
+            ):
+                candidates.extend(glob.glob(pattern))
+            seen = set()
+            for path in sorted(set(candidates)):
+                if not os.path.isfile(path):
+                    continue
+                if path in seen:
+                    continue
+                seen.add(path)
+                try:
+                    with open(path, "r", errors="replace") as f:
+                        for line in f:
+                            if "/api/sync" not in line and "/api/login" not in line:
+                                continue
+                            m = clf.search(line)
+                            if not m:
+                                continue
+                            try:
+                                dt = datetime(
+                                    int(m.group("y")),
+                                    months[m.group("mon")],
+                                    int(m.group("d")),
+                                    int(m.group("h")),
+                                    int(m.group("mi")),
+                                    int(m.group("s")),
+                                    tzinfo=timezone.utc,
+                                )
+                                # nginx times are usually local server time; report both raw and as-is
+                            except Exception:
+                                continue
+                            # Prefer filtering by clock fields matching 13:19-13:20 regardless of tz label
+                            hhmm = f"{m.group('h')}:{m.group('mi')}"
+                            in_window = hhmm >= "13:19" and hhmm <= "13:20" and m.group("d") == "16" and m.group("mon") == "Dec" and m.group("y") == "2026"
+                            # Also Bogotá wall clock 08:19-08:20
+                            in_bog = hhmm >= "08:19" and hhmm <= "08:20" and m.group("d") == "16" and m.group("mon") == "Dec" and m.group("y") == "2026"
+                            if not (in_window or in_bog):
+                                continue
+                            method = m.group("method")
+                            req_path = m.group("path")
+                            if not any(p in req_path for p in paths_of_interest):
+                                continue
+                            hits.append({
+                                "log": path,
+                                "ip": m.group("ip"),
+                                "time": f"{m.group('d')}/{m.group('mon')}/{m.group('y')}:{hhmm}:{m.group('s')} {m.group('tz')}",
+                                "method": method,
+                                "path": req_path,
+                                "status": m.group("status"),
+                                "ua": m.group("ua")[:180],
+                                "ref": m.group("ref")[:80],
+                            })
+                except Exception as e:
+                    print(f"READ_FAIL {path}: {e}")
+
+            print("NGINX_AUDIT_JSON_BEGIN")
+            import json
+            print(json.dumps({"hitCount": len(hits), "hits": hits[:80]}, indent=2))
+            print("NGINX_AUDIT_JSON_END")
+            PY
+
+            echo "==== PM2 / app logs around deletes (no secrets) ===="
+            pm2 logs software-dental --lines 200 --nostream 2>/dev/null | \
+              grep -E '2026-12-16T13:1[89]|2026-12-16T13:2[01]|Sync|clinical|POST' | head -80 || true
+
+            echo "==== 2) Pull restore script from origin/main ===="
+            if [[ -d "$CANONICAL/.git" ]]; then
+              cd "$CANONICAL"
+              git fetch origin main
+              git checkout origin/main -- scripts/restore-agenda-dec15-appointments.cjs \
+                scripts/build-clinical-sync-meta.cjs || true
+              mkdir -p "$APP_DIR/scripts"
+              cp -f "$CANONICAL/scripts/restore-agenda-dec15-appointments.cjs" \
+                "$APP_DIR/scripts/restore-agenda-dec15-appointments.cjs"
+              cp -f "$CANONICAL/scripts/build-clinical-sync-meta.cjs" \
+                "$APP_DIR/scripts/build-clinical-sync-meta.cjs"
+            fi
+
+            cd "$APP_DIR"
+            test -f server/data/clinical-sync.json
+            test -f scripts/restore-agenda-dec15-appointments.cjs
+
+            echo "==== 3) Restore Dec15 appointments ===="
+            node --max-old-space-size=1536 scripts/restore-agenda-dec15-appointments.cjs
+
+            echo "==== 4) Reload PM2 store cache ===="
+            HEAP_MB=700
+            if [[ -f scripts/pm2-heap-from-ram.sh ]]; then
+              HEAP_MB="$(bash scripts/pm2-heap-from-ram.sh)"
+            fi
+            export NODE_OPTIONS="--max-old-space-size=${HEAP_MB}"
+            set -a
+            # shellcheck disable=SC1091
+            [[ -f .env ]] && . ./.env
+            set +a
+            pm2 reload software-dental --update-env || pm2 restart software-dental --update-env
+            sleep 8
+            pm2 jlist | node -e 'let r="";process.stdin.on("data",d=>r+=d);process.stdin.on("end",()=>{const a=JSON.parse(r||"[]").find(x=>x.name==="software-dental");console.log("PM2_STATUS="+(a&&a.pm2_env?a.pm2_env.status:"missing"))})'
+            echo "DONE restore+audit"

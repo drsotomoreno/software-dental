@@ -30,8 +30,29 @@ interface CreateAppointmentModalProps {
   selection: SlotSelection | null
   editingAppointment?: Appointment | null
   columns: ScheduleColumn[]
+  /** Día visible en la agenda (yyyy-MM-dd). Prioridad sobre UTC al abrir sin slot. */
+  agendaDate?: string
   onClose: () => void
   onSubmit: (data: CreateAppointmentInput) => Promise<void>
+}
+
+/** Fecha civil local del dispositivo (no UTC). */
+function localTodayYmd(d = new Date()): string {
+  const y = d.getFullYear()
+  const m = String(d.getMonth() + 1).padStart(2, '0')
+  const day = String(d.getDate()).padStart(2, '0')
+  return `${y}-${m}-${day}`
+}
+
+function formatYmdEs(ymd: string): string {
+  const [y, m, d] = ymd.split('-').map(Number)
+  if (!y || !m || !d) return ymd
+  return new Date(y, m - 1, d).toLocaleDateString('es-CO', {
+    weekday: 'long',
+    year: 'numeric',
+    month: 'long',
+    day: 'numeric',
+  })
 }
 
 function appointmentIdentityKey(
@@ -48,6 +69,7 @@ export function CreateAppointmentModal({
   selection,
   editingAppointment = null,
   columns,
+  agendaDate,
   onClose,
   onSubmit,
 }: CreateAppointmentModalProps) {
@@ -95,7 +117,12 @@ export function CreateAppointmentModal({
     setPatientPhone('')
     setPatientId(undefined)
     setProcedureType('valoracion')
-    setAppointmentDate(selection?.date ?? new Date().toISOString().slice(0, 10))
+    // Prioridad: casilla clicada → día activo de la agenda → hoy local (nunca UTC).
+    const defaultDate =
+      selection?.date ||
+      (agendaDate && /^\d{4}-\d{2}-\d{2}$/.test(agendaDate) ? agendaDate : '') ||
+      localTodayYmd()
+    setAppointmentDate(defaultDate)
     setStartTime(selection?.startTime ?? '09:00')
     const endMin = timeToMinutes(selection?.startTime ?? '09:00') + 30
     setEndTime(selection?.endTime ?? minutesToTime(endMin))
@@ -104,7 +131,7 @@ export function CreateAppointmentModal({
     setError('')
     // `columns` solo se lee al abrir/cambiar slot; no va en deps a propósito.
     // eslint-disable-next-line react-hooks/exhaustive-deps -- ver comentario arriba
-  }, [isOpen, selection, editingAppointment])
+  }, [isOpen, selection, editingAppointment, agendaDate])
 
   useEffect(() => {
     if (!isOpen) return
@@ -143,6 +170,9 @@ export function CreateAppointmentModal({
 
   const resolvedPatientName = patientQuery.trim()
   const isWalkInPatient = Boolean(resolvedPatientName) && !patientId
+  const todayYmd = localTodayYmd()
+  const dateDiffersFromToday =
+    Boolean(appointmentDate) && appointmentDate !== todayYmd && !editingAppointment
 
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault()
@@ -304,6 +334,15 @@ export function CreateAppointmentModal({
               onChange={(e) => setAppointmentDate(e.target.value)}
               className="input-field"
             />
+            {dateDiffersFromToday && (
+              <div
+                className="mt-2 rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-sm text-amber-950"
+                role="status"
+              >
+                Esta cita queda en <strong>{formatYmdEs(appointmentDate)}</strong>, no en
+                hoy ({formatYmdEs(todayYmd)}). Revise la fecha antes de guardar.
+              </div>
+            )}
           </div>
 
           <div className="grid grid-cols-2 gap-3">

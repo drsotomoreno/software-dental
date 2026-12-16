@@ -1,0 +1,147 @@
+# Diagnóstico READ-ONLY de citas del Superadmin en EC2.
+# Solo imprime conteos por día (sin nombres, sin artifact, sin tocar datos).
+name: Diag Agenda Superadmin
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  diag:
+    name: Agenda day counts (readonly)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: SSH appointment day counts
+        uses: appleboy/ssh-action@0ff4204d59e8e51228ff73bce53f80d53301dee2 # v1.2.5
+        with:
+          host: ${{ secrets.EC2_HOST }}
+          username: ${{ secrets.EC2_USER }}
+          key: ${{ secrets.EC2_SSH_KEY }}
+          command_timeout: 8m
+          script: |
+            set -euo pipefail
+            echo "==== HOST / TIME ===="
+            hostname
+            date -u
+            TZ=America/Bogota date
+
+            META=""
+            SYNC=""
+            for cand in \
+              /home/ubuntu/software-dental/server/data/clinical-sync-meta.json \
+              /var/www/mihistoriadental/server/data/clinical-sync-meta.json
+            do
+              [[ -f "$cand" ]] && META="$cand" && echo "META=$cand $(stat -c%s "$cand")b"
+            done
+            for cand in \
+              /home/ubuntu/software-dental/server/data/clinical-sync.json \
+              /var/www/mihistoriadental/server/data/clinical-sync.json
+            do
+              [[ -f "$cand" ]] && SYNC="$cand" && echo "SYNC=$cand $(stat -c%s "$cand")b"
+            done
+
+            # Prefer meta (slim) to avoid OOM; fallback to full sync only if meta missing.
+            SRC="${META:-}"
+            KIND="meta"
+            if [[ -z "$SRC" ]]; then
+              SRC="${SYNC:-}"
+              KIND="full"
+            fi
+            echo "SRC_KIND=$KIND SRC=${SRC:-MISSING}"
+            [[ -n "$SRC" ]] || { echo "NO_SYNC_OR_META"; exit 1; }
+
+            SRC="$SRC" KIND="$KIND" node --max-old-space-size=1536 <<'NODE'
+            const fs = require('fs')
+            const src = process.env.SRC
+            const kind = process.env.KIND
+            const CANON = 'clinic:doctormauriciosoto@gmail.com'
+            const j = JSON.parse(fs.readFileSync(src, 'utf8'))
+            const clinic = (j.clinics && j.clinics[CANON]) || null
+            const clinicKeys = Object.keys(j.clinics || {})
+            if (!clinic) {
+              console.log(JSON.stringify({ error: 'canonical_missing', kind, clinicKeys }, null, 2))
+              process.exit(0)
+            }
+            const appointments = Object.values(clinic.appointments || {})
+            const columns = Object.values(clinic.scheduleColumns || {})
+            const blocks = Object.values(clinic.scheduleBlocks || {})
+            const byDay = {}
+            let active = 0, deleted = 0, missingStart = 0, missingColumn = 0
+            const samples = []
+            for (const apt of appointments) {
+              const p = apt && apt.payload && typeof apt.payload === 'object' ? apt.payload : {}
+              const del = Boolean(apt.deletedAt || p.deletedAt)
+              if (del) deleted++
+              else active++
+              const start = String(p.startTime || apt.startTime || '')
+              const day = start.slice(0, 10)
+              if (!day) missingStart++
+              else {
+                byDay[day] = byDay[day] || { active: 0, deleted: 0 }
+                byDay[day][del ? 'deleted' : 'active']++
+              }
+              const columnId = p.columnId || apt.columnId || null
+              if (!del && !columnId) missingColumn++
+              if (!del && samples.length < 10) {
+                samples.push({
+                  day: day || null,
+                  hasColumnId: Boolean(columnId),
+                  status: p.status || null,
+                  clinicId: apt.clinicId || p.clinicId || null,
+                  explicitDelete: p.explicitDelete === true,
+                  updatedAt: apt.updatedAt || p.updatedAt || null,
+                })
+              }
+            }
+            const days = Object.keys(byDay).sort()
+            const bogota = new Date().toLocaleString('en-CA', { timeZone: 'America/Bogota', hour12: false })
+            const bogotaDay = bogota.slice(0, 10)
+            const y = new Date(bogotaDay + 'T12:00:00-05:00')
+            y.setDate(y.getDate() - 1)
+            const bogotaYesterday = y.toLocaleString('en-CA', { timeZone: 'America/Bogota', hour12: false }).slice(0, 10)
+            const activeColumns = columns.filter((c) => {
+              const p = c.payload || {}
+              return !(c.deletedAt || p.deletedAt)
+            }).length
+            const hints = []
+            if (appointments.length === 0) hints.push('SERVER_EMPTY')
+            else if ((byDay[bogotaYesterday]?.active || 0) > 0 && (byDay[bogotaDay]?.active || 0) === 0) {
+              hints.push('UI_DAY_FILTER_LIKELY')
+            } else if ((byDay[bogotaYesterday]?.active || 0) === 0 && (byDay[bogotaDay]?.active || 0) === 0) {
+              hints.push('NO_ACTIVE_YESTERDAY_OR_TODAY')
+            }
+            if (missingColumn > 0) hints.push('MISSING_COLUMN_ID')
+            if (activeColumns === 0 && active > 0) hints.push('NO_ACTIVE_CHAIRS')
+            console.log('AGENDA_DIAG_JSON_BEGIN')
+            console.log(JSON.stringify({
+              kind,
+              srcBytes: fs.statSync(src).size,
+              clinicKeys,
+              bogotaDay,
+              bogotaYesterday,
+              appointmentTotal: appointments.length,
+              active,
+              deleted,
+              missingStart,
+              missingColumn,
+              scheduleColumnTotal: columns.length,
+              activeColumns,
+              scheduleBlockTotal: blocks.length,
+              focus: {
+                activeToday: byDay[bogotaDay]?.active || 0,
+                activeYesterday: byDay[bogotaYesterday]?.active || 0,
+                deletedToday: byDay[bogotaDay]?.deleted || 0,
+                deletedYesterday: byDay[bogotaYesterday]?.deleted || 0,
+              },
+              recentDays: days.slice(-21),
+              byDayRecent: Object.fromEntries(days.slice(-21).map((d) => [d, byDay[d]])),
+              samplesActive: samples,
+              hints,
+            }, null, 2))
+            console.log('AGENDA_DIAG_JSON_END')
+            NODE
+
+            echo "==== DONE READONLY AGENDA DIAG ===="
