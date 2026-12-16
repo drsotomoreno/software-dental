@@ -1,5 +1,6 @@
 import { useLiveQuery } from 'dexie-react-hooks'
 import { db } from '@/db/database'
+import { filterAndQuarantineDecryptFailures } from '@/db/tolerantDexieEncryption'
 import { belongsToCurrentClinic } from '@/services/clinicLocalIsolation'
 import type { Patient } from '@/types/patient'
 
@@ -50,7 +51,9 @@ export function searchPatients(patients: Patient[], query: string, limit = 12): 
 
 export function usePatientsList() {
   const patients = useLiveQuery(async () => {
-    const all = await db.patients.orderBy('lastName').toArray()
+    const raw = await db.patients.orderBy('lastName').toArray()
+    // Stubs indescifrables → cuarentena local; el pull repuebla desde servidor.
+    const all = filterAndQuarantineDecryptFailures(db, 'patients', raw)
     return all
       .filter((patient) => belongsToCurrentClinic(patient))
       .sort((a, b) => {

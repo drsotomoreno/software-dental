@@ -6,6 +6,7 @@ import {
   purgeStaleClientState,
   MHD_BUILD_VERSION_KEY,
 } from '@/bootstrap/clientRecovery'
+import { isDexieDecryptError } from '@/db/tolerantDexieEncryption'
 
 interface Props {
   children: ReactNode
@@ -17,7 +18,8 @@ interface State {
 }
 
 /**
- * Boundary global: 1 intento silencioso de purga+reload; si falla, UI de restauración.
+ * Boundary global: 1 intento silencioso de reload (decrypt → reload sin wipe;
+ * otros errores → recoverFromRuntimeErrorAndReload). UI de restauración manual si falla.
  */
 export class GlobalErrorBoundary extends Component<Props, State> {
   state: State = { error: null, recovering: false }
@@ -35,6 +37,15 @@ export class GlobalErrorBoundary extends Component<Props, State> {
 
     this.silentRecoveryStarted = true
     this.setState({ recovering: true })
+    // Decrypt ilegible: solo reload (no purge IndexedDB). Las citas no están
+    // cifradas; un wipe local + push a medias puede dejar la agenda inconsistente.
+    if (isDexieDecryptError(error)) {
+      console.warn(
+        '[GlobalErrorBoundary] Fallo de descifrado Dexie — reload sin purga de agenda.',
+      )
+      window.location.reload()
+      return
+    }
     void recoverFromRuntimeErrorAndReload()
   }
 

@@ -1,15 +1,14 @@
 import Dexie, { type EntityTable } from 'dexie'
-import {
-  applyEncryptionMiddleware,
-  clearEncryptedTables,
-  cryptoOptions,
-} from 'dexie-encrypted'
 import type { Patient } from '@/types/patient'
 import {
   getLocalEncryptionKeyPromise,
   hydrateLocalEncryptionFromAuth,
   lockLocalEncryption,
 } from '@/db/localEncryptionKey'
+import {
+  applyTolerantEncryptionMiddleware,
+  clearEncryptedTables,
+} from '@/db/tolerantDexieEncryption'
 import { getStoredApiAuth } from '@/services/apiAuthService'
 import type { OdontogramData } from '@/types/odontogram'
 import type { ClinicalRecord } from '@/types/clinicalRecord'
@@ -163,17 +162,15 @@ export class DentalDatabase extends Dexie {
     // Cifrado en reposo (Ley 1581): payloads clínicos. Los índices siguen en claro
     // para no romper búsquedas (documentNumber, patientId, signedAt, …).
     // Debe aplicarse ANTES de declarar version().
-    applyEncryptionMiddleware(
+    // Tablas cifradas: patients, clinicalRecords, odontograms, patientClinicalDrafts.
+    // Agenda (appointments / scheduleColumns / scheduleBlocks) NO se cifra.
+    // Decrypt tolerante: un registro ilegible no aborta toArray() ni tumba /agenda.
+    applyTolerantEncryptionMiddleware(
       this,
       getLocalEncryptionKeyPromise(dbName),
-      {
-        patients: cryptoOptions.NON_INDEXED_FIELDS,
-        clinicalRecords: cryptoOptions.NON_INDEXED_FIELDS,
-        odontograms: cryptoOptions.NON_INDEXED_FIELDS,
-        patientClinicalDrafts: cryptoOptions.NON_INDEXED_FIELDS,
-      },
       async (database) => {
         // Cambio de llave (otro usuario/clínica): vacía solo tablas cifradas.
+        // No borra citas: appointments está fuera del middleware de cifrado.
         await clearEncryptedTables(database)
       },
     )

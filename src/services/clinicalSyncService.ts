@@ -644,7 +644,11 @@ async function pushAllLocal(
     db.scheduleColumns.toArray(),
     db.scheduleBlocks.toArray(),
   ])
-  const patients = patientsRaw.filter(
+  const { filterAndQuarantineDecryptFailures } = await import('@/db/tolerantDexieEncryption')
+  const patientsDecrypted = options?.agendaOnly
+    ? patientsRaw
+    : filterAndQuarantineDecryptFailures(db, 'patients', patientsRaw)
+  const patients = patientsDecrypted.filter(
     (row) => !row.clinicId || rowBelongsToClinicScope(row.clinicId, clinicId),
   )
   const appointments = appointmentsRaw.filter(
