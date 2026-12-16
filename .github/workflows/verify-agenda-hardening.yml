@@ -135,21 +135,21 @@ jobs:
               if (active15 < 13) process.exit(4)
 
               // ==== 5) Restore smoke via /api/sync/clinical (papelera) ====
-              // Prefer an already-deleted apt in last 30d; else soft-delete+restore one Dec-19 apt.
+              // Prefer soft-delete+restore of a Dec-19 apt (net-zero). Fallback: restore trash.
               const now = Date.now()
               const dayOf = (apt) => String((apt.payload || apt).startTime || '').slice(0, 10)
               const isDel = (apt) => Boolean(apt.deletedAt || (apt.payload || {}).deletedAt)
               const stamp = (apt) => Date.parse(String(apt.deletedAt || (apt.payload || {}).deletedAt || apt.updatedAt || ''))
-              let candidate = apts.find((apt) => {
-                if (!isDel(apt)) return false
-                const t = stamp(apt)
-                if (!Number.isFinite(t)) return true
-                return now - t <= 30 * 24 * 60 * 60 * 1000
-              })
-              let mode = 'restore_existing'
+              let candidate = apts.find((apt) => !isDel(apt) && dayOf(apt) === '2026-12-19')
+              let mode = 'soft_delete_then_restore'
               if (!candidate) {
-                candidate = apts.find((apt) => !isDel(apt) && dayOf(apt) === '2026-12-19')
-                mode = 'soft_delete_then_restore'
+                candidate = apts.find((apt) => {
+                  if (!isDel(apt)) return false
+                  const t = stamp(apt)
+                  if (!Number.isFinite(t)) return true
+                  return now - t <= 30 * 24 * 60 * 60 * 1000
+                })
+                mode = 'restore_existing'
               }
               if (!candidate?.syncId) {
                 console.log(JSON.stringify({ restoreSmoke: 'SKIP_NO_CANDIDATE' }))
@@ -196,8 +196,12 @@ jobs:
                 if (!(delJ.ok === true || delJ.success === true)) process.exit(6)
               }
               const restoredAt = new Date().toISOString()
-              const restorePayload = { ...basePayload, updatedAt: restoredAt }
-              delete restorePayload.deletedAt
+              const restorePayload = {
+                ...basePayload,
+                updatedAt: restoredAt,
+                explicitRestore: true,
+                deletedAt: null,
+              }
               delete restorePayload.explicitDelete
               delete restorePayload.deleteSource
               delete restorePayload.deletedByUserId
@@ -207,6 +211,8 @@ jobs:
                 appointments: [{
                   syncId,
                   updatedAt: restoredAt,
+                  deletedAt: null,
+                  explicitRestore: true,
                   payload: restorePayload,
                 }],
               }

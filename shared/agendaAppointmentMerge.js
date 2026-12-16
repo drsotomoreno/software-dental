@@ -89,6 +89,13 @@ export function isExplicitAgendaDelete(record) {
   return Boolean(record.deletedAt || payload.deletedAt)
 }
 
+/** Restauración pedida desde la papelera («Citas eliminadas»). */
+export function isExplicitAgendaRestore(record) {
+  if (!record || typeof record !== 'object') return false
+  const payload = record.payload && typeof record.payload === 'object' ? record.payload : {}
+  return payload.explicitRestore === true || record.explicitRestore === true
+}
+
 /** Respuesta de pull: tumba no explícita vuelve como cita/silla viva. */
 export function deliverAgendaRecord(record) {
   if (!record || typeof record !== 'object') return record
@@ -131,10 +138,25 @@ export function mergeAgendaServerRecord(prev, next) {
 
   const activePayload = { ...(next.payload || {}) }
   delete activePayload.explicitDelete
+  delete activePayload.explicitRestore
   activePayload.deletedAt = null
   const active = { ...next, deletedAt: null, payload: activePayload }
+  delete active.explicitRestore
 
-  if (isExplicitAgendaDelete(prev)) return prev
+  // Tumba explícita: solo revive con bandera de papelera + stamp >= (anti Dexie vacío).
+  if (isExplicitAgendaDelete(prev)) {
+    if (!isExplicitAgendaRestore(next) || stamp(active) < stamp(prev)) return prev
+    const merged = mergeSyncedRecordNonDestructive(prev, active, { preferNextMeta: true })
+    const payload = { ...(merged.payload || {}) }
+    delete payload.explicitDelete
+    delete payload.explicitRestore
+    delete payload.deleteSource
+    delete payload.deletedByUserId
+    delete payload.deletedBySessionId
+    delete payload.deleteTimestamp
+    payload.deletedAt = null
+    return { ...merged, deletedAt: null, payload }
+  }
   if (!prev) return active
 
   const prevLive =
@@ -151,6 +173,7 @@ export function mergeAgendaServerRecord(prev, next) {
   const merged = mergeSyncedRecordNonDestructive(prevLive, active, { preferNextMeta: true })
   const payload = { ...(merged.payload || {}) }
   delete payload.explicitDelete
+  delete payload.explicitRestore
   payload.deletedAt = null
   return { ...merged, deletedAt: null, payload }
 }

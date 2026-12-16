@@ -42,6 +42,11 @@ export interface Appointment {
   deletedAt?: string
   /** Solo un borrado pedido por el usuario puede tumbar la cita en el servidor. */
   explicitDelete?: boolean
+  /**
+   * Restauración desde «Citas eliminadas». El merge servidor solo revive tumbas
+   * explícitas si llega esta bandera (evita que un Dexie vacío deshaga borrados).
+   */
+  explicitRestore?: boolean
   /** Origen del tombstone (auditoría / papelera). */
   deleteSource?: AppointmentDeleteSource
   /** Usuario que marcó explicitDelete (id de sesión API). */

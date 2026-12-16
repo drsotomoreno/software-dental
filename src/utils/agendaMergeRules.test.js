@@ -175,7 +175,7 @@ describe('agenda no se pierde en silencio', () => {
     assert.equal(delivered.deletedAt, null)
   })
 
-  test('borrado explícito sí tumba y un pull posterior no lo revive', () => {
+  test('borrado explícito sí tumba; push vivo sin explicitRestore no lo revive', () => {
     const live = {
       syncId: 'cita-2',
       updatedAt: '2026-12-01T15:00:00.000Z',
@@ -190,12 +190,43 @@ describe('agenda no se pierde en silencio', () => {
     const tomb = mergeAgendaServerRecord(live, deleted)
     assert.equal(tomb.deletedAt, '2026-12-01T16:00:00.000Z')
     assert.equal(isExplicitAgendaDelete(tomb), true)
-    const revived = mergeAgendaServerRecord(tomb, {
+    const accidental = mergeAgendaServerRecord(tomb, {
       ...live,
       updatedAt: '2026-12-01T17:00:00.000Z',
     })
-    assert.equal(revived.deletedAt, '2026-12-01T16:00:00.000Z')
+    assert.equal(accidental.deletedAt, '2026-12-01T16:00:00.000Z')
     assert.equal(deliverAgendaRecord(tomb).deletedAt, '2026-12-01T16:00:00.000Z')
+  })
+
+  test('papelera: explicitRestore + stamp >= revive la tumba explícita', () => {
+    const tomb = {
+      syncId: 'cita-3',
+      updatedAt: '2026-12-01T16:00:00.000Z',
+      deletedAt: '2026-12-01T16:00:00.000Z',
+      payload: {
+        patientName: 'Luis',
+        startTime: '2026-12-01T11:00:00',
+        explicitDelete: true,
+        deletedAt: '2026-12-01T16:00:00.000Z',
+      },
+    }
+    const fromTrash = {
+      syncId: 'cita-3',
+      updatedAt: '2026-12-01T18:00:00.000Z',
+      deletedAt: null,
+      payload: {
+        patientName: 'Luis',
+        startTime: '2026-12-01T11:00:00',
+        explicitRestore: true,
+        deletedAt: null,
+      },
+      explicitRestore: true,
+    }
+    const revived = mergeAgendaServerRecord(tomb, fromTrash)
+    assert.equal(revived.deletedAt, null)
+    assert.equal(revived.payload?.explicitDelete, undefined)
+    assert.equal(revived.payload?.explicitRestore, undefined)
+    assert.equal(revived.payload?.patientName, 'Luis')
   })
 })
 

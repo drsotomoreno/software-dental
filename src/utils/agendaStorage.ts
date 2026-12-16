@@ -137,7 +137,13 @@ export async function restoreTombstonedAppointment(id: number | string): Promise
   if (!existing.deletedAt && existing.explicitDelete !== true) return true
 
   const now = new Date().toISOString()
-  const next: Appointment = { ...existing, updatedAt: now, pendingSync: true }
+  const next: Appointment = {
+    ...existing,
+    updatedAt: now,
+    pendingSync: true,
+    // Señala al merge servidor que es restauración de papelera (no Dexie vacío).
+    explicitRestore: true,
+  }
   delete next.deletedAt
   delete next.explicitDelete
   delete next.deleteSource
