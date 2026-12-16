@@ -33,10 +33,20 @@ jobs:
             JS=$(ls "$DIST"/assets/ClinicalApp-*.js 2>/dev/null | head -1 || true)
             [[ -n "$JS" ]] || JS=$(ls "$DIST"/assets/*.js 2>/dev/null | head -1)
             echo "JS=$JS"
-            for needle in 'Citas eliminadas' 'dateDiffersFromToday' 'localCalendarDateYmd' 'DeletedAppointments' 'resolveAppointmentFormDate' '__mhdDecryptFailed'; do
-              n=$(grep -aoF "$needle" "$JS" 2>/dev/null | wc -l | tr -d ' ')
-              echo "MARKER_$needle=$n"
-            done
+            check_marker() {
+              local label="$1"
+              local needle="$2"
+              local n
+              n=$(grep -aoF "$needle" "$JS" 2>/dev/null | wc -l | tr -d ' ' || true)
+              echo "MARKER_${label}=${n:-0}"
+            }
+            check_marker Citas_eliminadas 'Citas eliminadas'
+            check_marker localCalendarDateYmd 'localCalendarDateYmd'
+            check_marker DeletedAppointments 'DeletedAppointments'
+            check_marker resolveAppointmentFormDate 'resolveAppointmentFormDate'
+            check_marker mhdDecryptFailed '__mhdDecryptFailed'
+            check_marker Revise_la_fecha 'Revise la fecha'
+            check_marker Esta_cita_queda 'Esta cita queda'
 
             echo "==== 2) Dec15 appointments in clinical-sync ===="
             SYNC="$APP_DIR/server/data/clinical-sync.json"
