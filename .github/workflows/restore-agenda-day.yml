@@ -1,0 +1,70 @@
+# Restaura citas soft-deleted de un día (default 2026-12-17) en Superadmin.
+# NO toca .bak-20261112 / .bak-20261113-*.
+name: Restore Agenda Day
+
+on:
+  workflow_dispatch:
+    inputs:
+      target_day:
+        description: 'Día a restaurar (YYYY-MM-DD)'
+        required: true
+        default: '2026-12-17'
+
+permissions:
+  contents: read
+
+jobs:
+  restore:
+    name: Restore soft-deleted appointments
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - name: SSH restore day
+        uses: appleboy/ssh-action@0ff4204d59e8e51228ff73bce53f80d53301dee2 # v1.2.5
+        with:
+          host: ${{ secrets.EC2_HOST }}
+          username: ${{ secrets.EC2_USER }}
+          key: ${{ secrets.EC2_SSH_KEY }}
+          command_timeout: 10m
+          script: |
+            set -euo pipefail
+            CANONICAL="/var/www/mihistoriadental"
+            APP_DIR="/home/ubuntu/software-dental"
+            [[ -f "$APP_DIR/server.js" ]] || APP_DIR="$CANONICAL"
+            TARGET_DAY="${{ github.event.inputs.target_day }}"
+            echo "TARGET_DAY=$TARGET_DAY APP_DIR=$APP_DIR"
+
+            if [[ -d "$CANONICAL/.git" ]]; then
+              cd "$CANONICAL"
+              git fetch origin main
+              git checkout origin/main -- scripts/restore-agenda-day-appointments.cjs \
+                scripts/build-clinical-sync-meta.cjs || true
+              if [[ "$(readlink -f "$CANONICAL")" != "$(readlink -f "$APP_DIR")" ]]; then
+                mkdir -p "$APP_DIR/scripts"
+                cp -f "$CANONICAL/scripts/restore-agenda-day-appointments.cjs" \
+                  "$APP_DIR/scripts/restore-agenda-day-appointments.cjs"
+                cp -f "$CANONICAL/scripts/build-clinical-sync-meta.cjs" \
+                  "$APP_DIR/scripts/build-clinical-sync-meta.cjs"
+              fi
+            fi
+
+            cd "$APP_DIR"
+            test -f server/data/clinical-sync.json
+            test -f scripts/restore-agenda-day-appointments.cjs
+
+            TARGET_DAY="$TARGET_DAY" node --max-old-space-size=1536 \
+              scripts/restore-agenda-day-appointments.cjs
+
+            HEAP_MB=700
+            if [[ -f scripts/pm2-heap-from-ram.sh ]]; then
+              HEAP_MB="$(bash scripts/pm2-heap-from-ram.sh)"
+            fi
+            export NODE_OPTIONS="--max-old-space-size=${HEAP_MB}"
+            set -a
+            # shellcheck disable=SC1091
+            [[ -f .env ]] && . ./.env
+            set +a
+            pm2 reload software-dental --update-env || pm2 restart software-dental --update-env
+            sleep 6
+            pm2 jlist | node -e 'let r="";process.stdin.on("data",d=>r+=d);process.stdin.on("end",()=>{const a=JSON.parse(r||"[]").find(x=>x.name==="software-dental");console.log("PM2_STATUS="+(a&&a.pm2_env?a.pm2_env.status:"missing"))})'
+            echo "DONE restore day $TARGET_DAY"
