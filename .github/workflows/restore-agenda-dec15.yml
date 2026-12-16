@@ -129,10 +129,15 @@ jobs:
               git checkout origin/main -- scripts/restore-agenda-dec15-appointments.cjs \
                 scripts/build-clinical-sync-meta.cjs || true
               mkdir -p "$APP_DIR/scripts"
-              cp -f "$CANONICAL/scripts/restore-agenda-dec15-appointments.cjs" \
-                "$APP_DIR/scripts/restore-agenda-dec15-appointments.cjs"
-              cp -f "$CANONICAL/scripts/build-clinical-sync-meta.cjs" \
-                "$APP_DIR/scripts/build-clinical-sync-meta.cjs"
+              # APP_DIR y CANONICAL pueden ser el mismo path (o symlink); no fallar el cp.
+              if [[ "$(readlink -f "$CANONICAL")" != "$(readlink -f "$APP_DIR")" ]]; then
+                cp -f "$CANONICAL/scripts/restore-agenda-dec15-appointments.cjs" \
+                  "$APP_DIR/scripts/restore-agenda-dec15-appointments.cjs"
+                cp -f "$CANONICAL/scripts/build-clinical-sync-meta.cjs" \
+                  "$APP_DIR/scripts/build-clinical-sync-meta.cjs"
+              else
+                echo "APP_DIR_EQUALS_CANONICAL — scripts already in place"
+              fi
             fi
 
             cd "$APP_DIR"
