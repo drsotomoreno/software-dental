@@ -16,6 +16,11 @@ import {
 import { PatientSearchInput } from './PatientSearchInput'
 import { PhoneCountryInput } from '@/components/ui/PhoneCountryInput'
 import { toStoredInternationalPhone } from '@/utils/phoneInternational'
+import {
+  formatYmdEs,
+  localCalendarDateYmd,
+  resolveAppointmentFormDate,
+} from '@/utils/agendaLocalDate'
 
 export interface SlotSelection {
   columnId: string
@@ -34,25 +39,6 @@ interface CreateAppointmentModalProps {
   agendaDate?: string
   onClose: () => void
   onSubmit: (data: CreateAppointmentInput) => Promise<void>
-}
-
-/** Fecha civil local del dispositivo (no UTC). */
-function localTodayYmd(d = new Date()): string {
-  const y = d.getFullYear()
-  const m = String(d.getMonth() + 1).padStart(2, '0')
-  const day = String(d.getDate()).padStart(2, '0')
-  return `${y}-${m}-${day}`
-}
-
-function formatYmdEs(ymd: string): string {
-  const [y, m, d] = ymd.split('-').map(Number)
-  if (!y || !m || !d) return ymd
-  return new Date(y, m - 1, d).toLocaleDateString('es-CO', {
-    weekday: 'long',
-    year: 'numeric',
-    month: 'long',
-    day: 'numeric',
-  })
 }
 
 function appointmentIdentityKey(
@@ -118,11 +104,12 @@ export function CreateAppointmentModal({
     setPatientId(undefined)
     setProcedureType('valoracion')
     // Prioridad: casilla clicada → día activo de la agenda → hoy local (nunca UTC).
-    const defaultDate =
-      selection?.date ||
-      (agendaDate && /^\d{4}-\d{2}-\d{2}$/.test(agendaDate) ? agendaDate : '') ||
-      localTodayYmd()
-    setAppointmentDate(defaultDate)
+    setAppointmentDate(
+      resolveAppointmentFormDate({
+        selectionDate: selection?.date,
+        agendaDate,
+      }),
+    )
     setStartTime(selection?.startTime ?? '09:00')
     const endMin = timeToMinutes(selection?.startTime ?? '09:00') + 30
     setEndTime(selection?.endTime ?? minutesToTime(endMin))
@@ -170,7 +157,7 @@ export function CreateAppointmentModal({
 
   const resolvedPatientName = patientQuery.trim()
   const isWalkInPatient = Boolean(resolvedPatientName) && !patientId
-  const todayYmd = localTodayYmd()
+  const todayYmd = localCalendarDateYmd()
   const dateDiffersFromToday =
     Boolean(appointmentDate) && appointmentDate !== todayYmd && !editingAppointment
 

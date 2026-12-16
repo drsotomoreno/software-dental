@@ -111,7 +111,14 @@ function createAppointmentOps() {
   }
 
   const deleteAppointment = async (id: number | string) => {
-    await tombstoneAppointment(id)
+    await tombstoneAppointment(id, { source: 'api_delete' })
+    await syncCitasToLocalStorage()
+    await pushAgendaBestEffort()
+  }
+
+  const restoreAppointment = async (id: number | string) => {
+    const { restoreTombstonedAppointment } = await import('@/utils/agendaStorage')
+    await restoreTombstonedAppointment(id)
     await syncCitasToLocalStorage()
     await pushAgendaBestEffort()
   }
@@ -123,6 +130,7 @@ function createAppointmentOps() {
     updateAppointmentNotes,
     updateAppointmentPatientPhone,
     deleteAppointment,
+    restoreAppointment,
   }
 }
 

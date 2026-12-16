@@ -31,12 +31,15 @@ import { AgendaViewTabs, type AgendaViewMode } from './AgendaViewTabs'
 import { AgendaPeriodNavigationFrame } from './AgendaPeriodNavigation'
 import { CreateAppointmentModal, type SlotSelection } from './CreateAppointmentModal'
 import { BlockSlotModal } from './BlockSlotModal'
+import { DeletedAppointmentsModal } from './DeletedAppointmentsModal'
 import { AgendaCitasList } from './AgendaCitasList'
 import { AgendaContextMenu, type AgendaContextMenuItem } from './AgendaContextMenu'
 import { AgendaSlotBulkBar } from './AgendaSlotBulkBar'
 import { AgendaSlotActionDialog } from './AgendaSlotActionDialog'
 import { AppointmentDetailPanel } from './AppointmentDetailPanel'
 import { ColumnManager } from './ColumnManager'
+import { ErrorBoundary } from '@/components/common/ErrorBoundary'
+import { localCalendarDateYmd } from '@/utils/agendaLocalDate'
 import { db } from '@/db/database'
 import {
   AGENDA_REASIGNAR_EVENT,
@@ -174,9 +177,10 @@ function ChairNameDialog({
 
 export function AgendaScheduler() {
   const { user } = useAuth()
-  const [currentDate, setCurrentDate] = useState(() => format(new Date(), 'yyyy-MM-dd'))
+  const [currentDate, setCurrentDate] = useState(() => localCalendarDateYmd())
   const [activeView, setActiveView] = useState<AgendaViewMode>('day')
   const [modalOpen, setModalOpen] = useState(false)
+  const [deletedModalOpen, setDeletedModalOpen] = useState(false)
   const [blockModalOpen, setBlockModalOpen] = useState(false)
   const [blockMode, setBlockMode] = useState(false)
   const [selectionMode, setSelectionMode] = useState(false)
@@ -1274,7 +1278,7 @@ export function AgendaScheduler() {
     setCurrentDate(format(addMonths(parsedDate, 1), 'yyyy-MM-dd'))
   }
 
-  const goToday = () => setCurrentDate(format(new Date(), 'yyyy-MM-dd'))
+  const goToday = () => setCurrentDate(localCalendarDateYmd())
 
   const handleDayFromMonth = (date: string) => {
     setCurrentDate(date)
@@ -1318,6 +1322,13 @@ export function AgendaScheduler() {
             )}
             <button type="button" onClick={goToday} className="btn-secondary text-xs">
               Hoy
+            </button>
+            <button
+              type="button"
+              onClick={() => setDeletedModalOpen(true)}
+              className="btn-secondary text-xs"
+            >
+              Citas eliminadas
             </button>
             <button
               type="button"
@@ -1646,14 +1657,25 @@ export function AgendaScheduler() {
         />
       )}
 
-      <CreateAppointmentModal
-        isOpen={modalOpen}
-        selection={slotSelection}
-        editingAppointment={editingAppointment}
-        columns={gridColumns}
-        agendaDate={currentDate}
-        onClose={handleModalClose}
-        onSubmit={handleAppointmentSubmit}
+      {/* Montaje condicional: no consultar patients cifrados hasta abrir el modal. */}
+      {modalOpen ? (
+        <ErrorBoundary title="Error en el formulario de cita (la agenda sigue disponible)">
+          <CreateAppointmentModal
+            isOpen={modalOpen}
+            selection={slotSelection}
+            editingAppointment={editingAppointment}
+            columns={gridColumns}
+            agendaDate={currentDate}
+            onClose={handleModalClose}
+            onSubmit={handleAppointmentSubmit}
+          />
+        </ErrorBoundary>
+      ) : null}
+
+      <DeletedAppointmentsModal
+        isOpen={deletedModalOpen}
+        onClose={() => setDeletedModalOpen(false)}
+        onRestored={() => setRenderKey((key) => key + 1)}
       />
 
       <BlockSlotModal

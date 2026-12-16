@@ -87,6 +87,49 @@ async function requireClinicSession(req, res) {
   return auth
 }
 
+/**
+ * Auditoría de operaciones de citas en sync (sin PII de pacientes).
+ * Distingue upsert vs soft-delete/explicitDelete y el deleteSource del cliente.
+ */
+function logAppointmentSyncAudit(auth, appointments, routeTag) {
+  const rows = Array.isArray(appointments) ? appointments : []
+  if (rows.length === 0) return
+  let upsert = 0
+  let softDelete = 0
+  let explicitDelete = 0
+  const deleteSources = {}
+  for (const row of rows) {
+    const payload = row?.payload && typeof row.payload === 'object' ? row.payload : {}
+    const deleted = Boolean(row?.deletedAt || payload.deletedAt)
+    if (deleted) {
+      softDelete += 1
+      if (payload.explicitDelete === true || row?.explicitDelete === true) {
+        explicitDelete += 1
+        const src = String(payload.deleteSource || row?.deleteSource || 'unknown')
+        deleteSources[src] = (deleteSources[src] || 0) + 1
+      }
+    } else {
+      upsert += 1
+    }
+  }
+  const user = auth?.session?.user || {}
+  console.info(
+    '[Sync] appointments',
+    JSON.stringify({
+      route: routeTag,
+      clinicId: auth?.canonical || null,
+      userId: user.id || null,
+      email: user.email || null,
+      sessionHint: Boolean(user.id),
+      total: rows.length,
+      upsert,
+      softDelete,
+      explicitDelete,
+      deleteSources,
+    }),
+  )
+}
+
 function denyWithoutClinicalAccess(auth, res) {
   const tier = auth.session.accessTier
   if (tier === 'full' || tier === 'trial') return false
@@ -356,6 +399,8 @@ router.post('/clinical', async (req, res) => {
       Array.isArray(body.odontograms) ||
       Array.isArray(body.drafts)
 
+    logAppointmentSyncAudit(auth, body.appointments, hasExtended ? 'POST /clinical snapshot' : 'POST /clinical')
+
     if (hasExtended) {
       const result = await pushClinicSnapshot(auth.canonical, body, aliases)
       return sendJson(res, 200, {
@@ -408,6 +453,7 @@ router.post('/push', async (req, res) => {
     const body = req.body && typeof req.body === 'object' ? req.body : {}
     if (denyTrialOverflow(auth, body, res)) return
     const aliases = auth.aliases
+    logAppointmentSyncAudit(auth, body.appointments, 'POST /push')
     // pushClinicSnapshot ya purga Base64/DataURL antes de escribir.
     const result = await pushClinicSnapshot(auth.canonical, body, aliases)
     return sendJson(res, 200, {

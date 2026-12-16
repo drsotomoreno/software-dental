@@ -1,5 +1,12 @@
 import type { ProcedureType } from '@/constants/procedures'
 
+/** Flujos que pueden marcar explicitDelete en agenda. */
+export type AppointmentDeleteSource =
+  | 'eliminar_cita'
+  | 'cortar_pegar'
+  | 'api_delete'
+  | 'unknown'
+
 export type AppointmentStatus =
   | 'programada'
   | 'confirmada'
@@ -35,6 +42,14 @@ export interface Appointment {
   deletedAt?: string
   /** Solo un borrado pedido por el usuario puede tumbar la cita en el servidor. */
   explicitDelete?: boolean
+  /** Origen del tombstone (auditoría / papelera). */
+  deleteSource?: AppointmentDeleteSource
+  /** Usuario que marcó explicitDelete (id de sesión API). */
+  deletedByUserId?: string
+  /** Pestaña/sesión de navegador que invocó el borrado. */
+  deletedBySessionId?: string
+  /** ISO del momento del tombstone (redundante con deletedAt; útil en payload sync). */
+  deleteTimestamp?: string
   /** Espejo WhatsApp: el paciente confirmó por plantilla. */
   confirmedByPatient?: boolean
   /**

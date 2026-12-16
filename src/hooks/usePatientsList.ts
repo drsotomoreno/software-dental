@@ -51,16 +51,25 @@ export function searchPatients(patients: Patient[], query: string, limit = 12): 
 
 export function usePatientsList() {
   const patients = useLiveQuery(async () => {
-    const raw = await db.patients.orderBy('lastName').toArray()
-    // Stubs indescifrables → cuarentena local; el pull repuebla desde servidor.
-    const all = filterAndQuarantineDecryptFailures(db, 'patients', raw)
-    return all
-      .filter((patient) => belongsToCurrentClinic(patient))
-      .sort((a, b) => {
-        const nameA = `${a.lastName} ${a.firstName}`.toLowerCase()
-        const nameB = `${b.lastName} ${b.firstName}`.toLowerCase()
-        return nameA.localeCompare(nameB, 'es')
-      })
+    try {
+      const raw = await db.patients.orderBy('lastName').toArray()
+      // Stubs indescifrables → cuarentena local; el pull repuebla desde servidor.
+      // Nunca debe tumbar /agenda: si falla el query, devolvemos [].
+      const all = filterAndQuarantineDecryptFailures(db, 'patients', raw)
+      return all
+        .filter((patient) => belongsToCurrentClinic(patient))
+        .sort((a, b) => {
+          const nameA = `${a.lastName} ${a.firstName}`.toLowerCase()
+          const nameB = `${b.lastName} ${b.firstName}`.toLowerCase()
+          return nameA.localeCompare(nameB, 'es')
+        })
+    } catch (error) {
+      console.warn(
+        '[usePatientsList] Lectura de patients falló (agenda sigue operativa):',
+        error,
+      )
+      return [] as Patient[]
+    }
   }, [])
 
   return {

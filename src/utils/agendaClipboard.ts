@@ -185,7 +185,7 @@ export async function pegarCitasEn(
     sessionClipboard.mode === 'cut' ? sessionClipboard.appointments.filter((row) => row.id != null) : []
   await writePastedAppointments(inputs)
   for (const appointment of cutSources) {
-    await tombstoneAppointment(appointment.id!)
+    await tombstoneAppointment(appointment.id!, { source: 'cortar_pegar' })
   }
   if (sessionClipboard?.mode === 'cut') clearAgendaClipboard()
   return true
@@ -210,7 +210,7 @@ export async function pegarCita(target: PasteTarget): Promise<boolean> {
   const inputs = pasteInputsForTarget(sessionClipboard, target, columnIds)
   await writePastedAppointments(inputs.length > 0 ? inputs : [buildPasteInput(target, appointment)])
   for (const source of cutSources) {
-    await tombstoneAppointment(source.id!)
+    await tombstoneAppointment(source.id!, { source: 'cortar_pegar' })
   }
   if (mode === 'cut') clearAgendaClipboard()
   return true

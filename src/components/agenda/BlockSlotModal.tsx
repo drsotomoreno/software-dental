@@ -3,6 +3,7 @@ import type { ScheduleColumn } from '@/types/appointment'
 import type { CreateScheduleBlockInput, ScheduleBlockType } from '@/types/scheduleBlock'
 import { minutesToTime, timeToMinutes } from '@/constants/procedures'
 import type { SlotSelection } from './CreateAppointmentModal'
+import { localCalendarDateYmd } from '@/utils/agendaLocalDate'
 
 interface BlockSlotModalProps {
   isOpen: boolean
@@ -35,7 +36,7 @@ export function BlockSlotModal({
   useEffect(() => {
     if (!isOpen) return
     setBlockType(defaultType)
-    setDate(selection?.date ?? defaultDate ?? '')
+    setDate(selection?.date ?? defaultDate ?? localCalendarDateYmd())
     setStartTime(selection?.startTime ?? '09:00')
     const endMin = timeToMinutes(selection?.startTime ?? '09:00') + 30
     setEndTime(minutesToTime(endMin))

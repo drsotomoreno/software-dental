@@ -17,7 +17,7 @@ const schedulerHooks = readFileSync(join(here, '../../hooks/useAppointments.ts')
 describe('CreateAppointmentModal fecha por defecto', () => {
   it('expone agendaDate y prioriza selection → agendaDate → hoy local', () => {
     assert.match(modalSrc, /agendaDate\?:/)
-    assert.match(modalSrc, /localTodayYmd/)
+    assert.match(modalSrc, /resolveAppointmentFormDate|localCalendarDateYmd/)
     assert.match(modalSrc, /selection\?\.date/)
     assert.match(modalSrc, /agendaDate/)
     assert.doesNotMatch(
@@ -40,7 +40,7 @@ describe('CreateAppointmentModal fecha por defecto', () => {
 describe('tombstoneAppointment no es borrado en lote desde UI', () => {
   it('eliminarCita exige confirmación por cita', () => {
     assert.match(storageSrc, /window\.confirm/)
-    assert.match(storageSrc, /eliminar esta cita/)
+    assert.match(storageSrc, /Eliminar esta cita|eliminar esta cita/i)
   })
 
   it('no hay bucle/Promise.all de tombstone en agenda UI', () => {
