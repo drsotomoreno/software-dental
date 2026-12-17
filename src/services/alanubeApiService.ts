@@ -143,13 +143,9 @@ export async function sincronizarAlanubeFactura(id: string) {
   return payload.factura
 }
 
-export function alanubeEstadoLabel(estado?: string | null, cufe?: string | null): string {
-  const e = String(estado || '').toUpperCase()
-  if (e === 'ACCEPTED' || e === 'ACCEPTED_WITH_OBSERVATIONS') {
-    return cufe ? `Aceptada · CUFE ${cufe.slice(0, 12)}…` : 'Aceptada · CUFE'
-  }
-  if (e === 'PROCESSING' || e === 'PENDING' || e === 'WAITING_RESPONSE') return 'En validación'
-  if (e === 'REJECTED') return 'Rechazada'
-  if (e === 'FAILED') return 'Fallida'
-  return e || 'Sin estado'
-}
+export {
+  alanubeEstadoLabel,
+  alanubeEstadoPanelClass,
+  hasAlanubeDownloadUrl,
+  isAlanubeAcceptedEstado,
+} from './alanubeEstadoUi.js'

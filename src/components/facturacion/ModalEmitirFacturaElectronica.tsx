@@ -1,8 +1,11 @@
 import { useEffect, useMemo, useState } from 'react'
 import {
   alanubeEstadoLabel,
+  alanubeEstadoPanelClass,
   emitirAlanubeFactura,
   fetchAlanubeAdquiriente,
+  hasAlanubeDownloadUrl,
+  isAlanubeAcceptedEstado,
   sincronizarAlanubeFactura,
   type AlanubeFactura,
   type AlanubeInvoiceItem,
@@ -266,23 +269,36 @@ export function ModalEmitirFacturaElectronica({
         </details>
 
         {factura ? (
-          <div className="mt-4 rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-3 text-sm text-emerald-900">
+          <div className={`mt-4 rounded-lg border px-3 py-3 text-sm ${alanubeEstadoPanelClass(factura.estado)}`}>
             <p className="font-semibold">
               {alanubeEstadoLabel(factura.estado, factura.cufe)}
             </p>
+            {String(factura.estado || '').toUpperCase() === 'ACCEPTED_WITH_OBSERVATIONS' ? (
+              <p className="mt-1 text-sm opacity-90">
+                La DIAN aceptó el documento con observaciones informativas. El CUFE es válido; no es un rechazo.
+              </p>
+            ) : null}
             <p className="mt-1">
               {factura.prefijo}
               {factura.numero}
               {factura.cufe ? ` · CUFE ${factura.cufe}` : ''}
             </p>
             <div className="mt-2 flex flex-wrap gap-2">
-              {factura.pdf_url ? (
-                <a className="btn-secondary text-xs" href={factura.pdf_url} target="_blank" rel="noreferrer">
+              {hasAlanubeDownloadUrl(factura.pdf_url) ? (
+                <a className="btn-secondary text-xs" href={String(factura.pdf_url)} target="_blank" rel="noreferrer">
                   Descargar PDF
                 </a>
-              ) : null}
-              {factura.xml_url ? (
-                <a className="btn-secondary text-xs" href={factura.xml_url} target="_blank" rel="noreferrer">
+              ) : (
+                <span
+                  className="inline-flex cursor-not-allowed items-center rounded-md border border-slate-200 bg-slate-50 px-2.5 py-1 text-xs text-slate-400"
+                  title="PDF aún no disponible en Alanube"
+                  aria-disabled="true"
+                >
+                  PDF no disponible
+                </span>
+              )}
+              {hasAlanubeDownloadUrl(factura.xml_url) ? (
+                <a className="btn-secondary text-xs" href={String(factura.xml_url)} target="_blank" rel="noreferrer">
                   Descargar XML
                 </a>
               ) : null}
@@ -290,6 +306,9 @@ export function ModalEmitirFacturaElectronica({
                 Sincronizar estado
               </button>
             </div>
+            {isAlanubeAcceptedEstado(factura.estado) && factura.cufe ? (
+              <p className="mt-2 break-all font-mono text-xs opacity-80">CUFE completo: {factura.cufe}</p>
+            ) : null}
           </div>
         ) : null}
 
