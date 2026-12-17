@@ -1,0 +1,10 @@
+{
+  "mcpServers": {
+    "alanube-colombia": {
+      "url": "https://sandbox-mcp.alanube.co/mcp/co",
+      "headers": {
+        "Authorization": "Bearer ${ALANUBE_RESELLER_TOKEN}"
+      }
+    }
+  }
+}

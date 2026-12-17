@@ -21,7 +21,8 @@
     "rips:mensual:dry": "node server/jobs/enviarRipsMensuales.js --dry-run",
     "analytics:backfill": "node server/scripts/backfillAnalyticsIndexer.js",
     "analytics:backfill:dry": "node server/scripts/backfillAnalyticsIndexer.js --dry-run",
-    "muv:sandbox": "node scripts/probar-muv-sandbox.mjs"
+    "muv:sandbox": "node scripts/probar-muv-sandbox.mjs",
+    "alanube:sandbox": "node scripts/verify-alanube-sandbox.js"
   },
   "dependencies": {
     "@tanstack/react-virtual": "^3.14.10",

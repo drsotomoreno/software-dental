@@ -28,6 +28,14 @@ dist-ssr
 .env.*
 !.env.example
 
+# Alanube / JWT / tokens temporales (nunca commitear)
+*alanube*token*
+alanube-token*
+*.reseller.token
+*.jwt.token
+tmp-alanube*
+tmp/*token*
+
 # API RIPS — registros CUV locales
 server/data/
 
