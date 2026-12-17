@@ -22,7 +22,8 @@
     "analytics:backfill": "node server/scripts/backfillAnalyticsIndexer.js",
     "analytics:backfill:dry": "node server/scripts/backfillAnalyticsIndexer.js --dry-run",
     "muv:sandbox": "node scripts/probar-muv-sandbox.mjs",
-    "alanube:sandbox": "node scripts/verify-alanube-sandbox.js"
+    "alanube:sandbox": "node scripts/verify-alanube-sandbox.js",
+    "alanube:migrate": "node scripts/apply-alanube-migration.mjs"
   },
   "dependencies": {
     "@tanstack/react-virtual": "^3.14.10",
