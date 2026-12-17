@@ -23,6 +23,7 @@ import superadminRoutes from './server/routes/superadmin.routes.js'
 import colaboradoresRouter from './server/routes/colaboradores.js'
 import whatsappRoutes from './server/routes/whatsapp.routes.js'
 import whatsappWebhookRoutes from './server/routes/whatsappWebhook.routes.js'
+import alanubeRoutes from './server/routes/alanubeRoutes.js'
 import { attachKioskSocket } from './server/socket/kioskSocket.js'
 import { startWhatsappRemindersCron } from './server/jobs/whatsappRemindersJob.js'
 import { ensureEmrV2Schema } from './server/services/emrV2Store.js'
@@ -125,6 +126,7 @@ app.use('/api/v1/kiosk', kioskRoutes)
 app.use('/api/superadmin', superadminRoutes)
 app.use('/api/whatsapp', whatsappRoutes)
 app.use('/api/webhooks/whatsapp', whatsappWebhookRoutes)
+app.use('/api/alanube', alanubeRoutes)
 app.use('/api', authRoutes)
 app.use('/api', colaboradoresRouter)
 

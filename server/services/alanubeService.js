@@ -1,0 +1,1154 @@
+/**
+ * Alanube Colombia — API Reseller / Partner (e-provider COL v1).
+ * No altera recibos de caja internos, RIPS/MUV ni WhatsApp.
+ */
+import { randomUUID } from 'node:crypto'
+import { readFile } from 'node:fs/promises'
+import { dirname, join } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { withPgClientInteractive } from './durableStore.js'
+import { splitSqlStatements } from './consultasRepository.js'
+
+const DIR = dirname(fileURLToPath(import.meta.url))
+const MIGRATION_FILE = join(DIR, '../db/migrations/20261217120000_alanube_colombia_fe.sql')
+const DEFAULT_SANDBOX_BASE = 'https://sandbox-api.alegra.com/e-provider/col/v1'
+
+const COMPANY_STATUSES = new Set(['PENDING', 'ACTIVE', 'SUSPENDED'])
+const TIPO_PERSONA = new Set(['NATURAL', 'JURIDICA'])
+const REGIMENES = new Set(['RST', 'ORDINARIO', 'NO_RESPONSABLE'])
+
+let schemaReady = null
+
+/** @param {string} [raw] */
+export function normalizeAlanubeBaseUrl(raw) {
+  let url = String(raw || '').trim()
+  if (!url) return DEFAULT_SANDBOX_BASE
+  while (/^https?:\/\/https?:\/\//i.test(url)) {
+    url = url.replace(/^https?:\/\//i, '')
+  }
+  if (!/^https?:\/\//i.test(url)) {
+    url = `https://${url.replace(/^\/+/, '')}`
+  }
+  return url.replace(/\/+$/, '')
+}
+
+export function getAlanubeConfigFromEnv() {
+  return {
+    env: String(process.env.ALANUBE_ENV || 'sandbox').trim() || 'sandbox',
+    baseUrl: normalizeAlanubeBaseUrl(process.env.ALANUBE_BASE_URL || DEFAULT_SANDBOX_BASE),
+    token: String(process.env.ALANUBE_RESELLER_TOKEN || '').trim(),
+    webhookSecret: String(process.env.ALANUBE_WEBHOOK_SECRET || '').trim(),
+  }
+}
+
+export function maskAlanubeToken(token) {
+  const t = String(token || '')
+  if (!t) return '(vacío)'
+  if (t.length <= 12) return `${t.slice(0, 2)}…(${t.length} chars)`
+  return `${t.slice(0, 6)}…${t.slice(-4)} (${t.length} chars)`
+}
+
+/**
+ * Reserva el siguiente consecutivo dentro del rango DIAN (lógica pura / FOR UPDATE).
+ * @param {{ consecutivo_actual: number, rango_desde?: number|null, rango_hasta?: number|null, fecha_desde?: string|Date|null, fecha_hasta?: string|Date|null, prefijo_fe?: string|null, resolucion_numero?: string|null }} config
+ * @param {Date} [now]
+ */
+export function assertAndNextConsecutivo(config, now = new Date()) {
+  const prefijo = String(config?.prefijo_fe || '').trim()
+  const resolucion = String(config?.resolucion_numero || '').trim()
+  if (!prefijo) throw Object.assign(new Error('Falta prefijo FE en la configuración Alanube.'), { code: 'CONFIG_PREFIX' })
+  if (!resolucion) {
+    throw Object.assign(new Error('Falta número de resolución DIAN.'), { code: 'CONFIG_RESOLUTION' })
+  }
+
+  const desde = config?.fecha_desde ? new Date(config.fecha_desde) : null
+  const hasta = config?.fecha_hasta ? new Date(config.fecha_hasta) : null
+  const day = new Date(now)
+  day.setHours(12, 0, 0, 0)
+  if (desde && !Number.isNaN(desde.getTime())) {
+    const start = new Date(desde)
+    start.setHours(0, 0, 0, 0)
+    if (day < start) {
+      throw Object.assign(new Error('La resolución DIAN aún no está vigente.'), {
+        code: 'RESOLUTION_NOT_STARTED',
+      })
+    }
+  }
+  if (hasta && !Number.isNaN(hasta.getTime())) {
+    const end = new Date(hasta)
+    end.setHours(23, 59, 59, 999)
+    if (day > end) {
+      throw Object.assign(new Error('La resolución DIAN está vencida.'), { code: 'RESOLUTION_EXPIRED' })
+    }
+  }
+
+  const rangoDesde = Number(config?.rango_desde)
+  const rangoHasta = Number(config?.rango_hasta)
+  const actual = Number(config?.consecutivo_actual) || 0
+  const floor = Number.isFinite(rangoDesde) && rangoDesde > 0 ? rangoDesde - 1 : 0
+  const next = Math.max(actual, floor) + 1
+
+  if (Number.isFinite(rangoHasta) && rangoHasta > 0 && next > rangoHasta) {
+    throw Object.assign(new Error(`Consecutivo ${next} supera el rango autorizado (${rangoHasta}).`), {
+      code: 'RANGE_EXHAUSTED',
+    })
+  }
+  if (Number.isFinite(rangoDesde) && rangoDesde > 0 && next < rangoDesde) {
+    throw Object.assign(new Error(`Consecutivo ${next} es inferior al rango autorizado (${rangoDesde}).`), {
+      code: 'RANGE_BELOW',
+    })
+  }
+
+  return { prefijo, numero: next, resolucion }
+}
+
+/**
+ * Mapea ítems odontológicos a líneas Alanube + totales.
+ * @param {Array<{ code?: string, cups?: string, description?: string, quantity?: number, unitPrice?: number, unitValue?: number, taxed?: boolean }>} items
+ * @param {{ serviciosSaludExcluidosIva?: boolean }} opts
+ */
+export function mapOdontologyItemsToAlanube(items, opts = {}) {
+  const excludeIva = opts.serviciosSaludExcluidosIva !== false
+  const lines = []
+  let subtotal = 0
+  let totalIva = 0
+
+  for (const raw of items || []) {
+    const quantity = Math.max(0, Number(raw?.quantity) || 0)
+    const unitPrice = Number(raw?.unitPrice ?? raw?.unitValue ?? 0) || 0
+    const description = String(raw?.description || '').trim() || 'Servicio odontológico'
+    const code = String(raw?.code || raw?.cups || '').trim() || '890203'
+    const lineSubtotal = round2(quantity * unitPrice)
+    const forceTaxed = raw?.taxed === true
+    const applyIva = forceTaxed || (!excludeIva && raw?.taxed !== false)
+    const ivaRate = applyIva ? 19 : 0
+    const lineIva = round2(lineSubtotal * (ivaRate / 100))
+
+    subtotal = round2(subtotal + lineSubtotal)
+    totalIva = round2(totalIva + lineIva)
+
+    lines.push({
+      code,
+      description,
+      quantity,
+      price: unitPrice,
+      taxes: applyIva ? [{ type: '01', rate: ivaRate }] : [{ type: '01', rate: 0 }],
+      _lineSubtotal: lineSubtotal,
+      _lineIva: lineIva,
+      _excludedIva: !applyIva,
+    })
+  }
+
+  return {
+    items: lines.map(({ _lineSubtotal, _lineIva, _excludedIva, ...rest }) => rest),
+    meta: lines.map((l) => ({
+      code: l.code,
+      excludedIva: l._excludedIva,
+      lineSubtotal: l._lineSubtotal,
+      lineIva: l._lineIva,
+    })),
+    subtotal,
+    totalIva,
+    total: round2(subtotal + totalIva),
+  }
+}
+
+/**
+ * Interpreta errores AEP de Alanube para la máquina de estados local.
+ * @param {unknown} errorBody
+ * @param {number} [httpStatus]
+ */
+export function interpretAlanubeInvoiceError(errorBody, httpStatus = 400) {
+  const codes = extractErrorCodes(errorBody)
+  if (codes.includes('AEP6009')) {
+    return {
+      action: 'SYNC_EXISTING',
+      estado: 'ACCEPTED',
+      code: 'AEP6009',
+      message: 'La factura ya está registrada y aceptada; sincronizar sin duplicar.',
+    }
+  }
+  if (codes.includes('AEP6010')) {
+    return {
+      action: 'MARK_PROCESSING',
+      estado: 'PROCESSING',
+      code: 'AEP6010',
+      message: 'La factura ya fue enviada y está en proceso ante la DIAN.',
+    }
+  }
+  if (codes.includes('AEP6011')) {
+    return {
+      action: 'REJECT_RULE_90',
+      estado: 'REJECTED',
+      code: 'AEP6011',
+      message: 'Rechazo Regla 90: numeración ya usada en DIAN.',
+    }
+  }
+  return {
+    action: 'FAIL',
+    estado: 'FAILED',
+    code: codes[0] || `HTTP_${httpStatus}`,
+    message: firstErrorMessage(errorBody) || `Error Alanube HTTP ${httpStatus}`,
+  }
+}
+
+/**
+ * Mapea status/legalStatus Alanube → columnas locales.
+ * @param {{ status?: string, legalStatus?: string|null }} remote
+ */
+export function mapRemoteInvoiceState(remote = {}) {
+  const status = String(remote.status || '').toUpperCase()
+  const legal = remote.legalStatus ? String(remote.legalStatus).toUpperCase() : null
+
+  let estado = 'PROCESSING'
+  if (status === 'FAILED') estado = 'FAILED'
+  else if (status === 'WAITING_RESPONSE' || status === 'REGISTERED') estado = 'PROCESSING'
+  else if (status === 'SENT') {
+    if (legal === 'REJECTED') estado = 'REJECTED'
+    else if (legal === 'ACCEPTED_WITH_OBSERVATIONS') estado = 'ACCEPTED_WITH_OBSERVATIONS'
+    else if (legal === 'ACCEPTED') estado = 'ACCEPTED'
+    else estado = 'PROCESSING'
+  }
+
+  return { estado, estado_dian: legal }
+}
+
+/**
+ * Idempotencia de webhooks: misma factura + mismo veredicto → no-op.
+ * @param {{ estado?: string, estado_dian?: string|null, cufe?: string|null }} current
+ * @param {{ estado: string, estado_dian?: string|null, cufe?: string|null }} incoming
+ */
+export function shouldApplyWebhookUpdate(current, incoming) {
+  if (!current) return true
+  const sameEstado = String(current.estado || '') === String(incoming.estado || '')
+  const sameDian = String(current.estado_dian || '') === String(incoming.estado_dian || '')
+  const sameCufe =
+    !incoming.cufe ||
+    !current.cufe ||
+    String(current.cufe) === String(incoming.cufe)
+  return !(sameEstado && sameDian && sameCufe)
+}
+
+export function mapCompanyPayloadFromConfig(configData) {
+  const nit = String(configData.nit || '').replace(/\D/g, '')
+  const dv = String(configData.dv || '').replace(/\D/g, '').slice(0, 1)
+  const tipo = String(configData.tipo_persona || 'JURIDICA').toUpperCase()
+  const name = String(configData.razon_social || '').trim()
+  if (name.length < 5) {
+    throw Object.assign(new Error('La razón social debe tener al menos 5 caracteres.'), {
+      code: 'VALIDATION',
+    })
+  }
+  if (!nit || !dv) {
+    throw Object.assign(new Error('NIT y DV son obligatorios.'), { code: 'VALIDATION' })
+  }
+
+  const organizationType = tipo === 'NATURAL' ? 2 : 1
+  const identificationType = tipo === 'NATURAL' ? '13' : '31'
+  const regimeCode =
+    String(configData.responsabilidad_fiscal || '').trim() ||
+    defaultRegimeCode(configData.regimen_tributario)
+
+  return {
+    name,
+    tradeName: name,
+    identification: nit,
+    dv,
+    type: 'associated',
+    useAlegraCertificate: configData.useAlegraCertificate !== false,
+    organizationType,
+    identificationType,
+    regimeCode,
+    email: String(configData.email || '').trim() || undefined,
+    phone: configData.phone || undefined,
+    address: configData.address || undefined,
+    economicActivities: Array.isArray(configData.economicActivities)
+      ? configData.economicActivities
+      : configData.economicActivities
+        ? [String(configData.economicActivities)]
+        : undefined,
+    webhooks: configData.webhooks || undefined,
+  }
+}
+
+function defaultRegimeCode(regimen) {
+  const r = String(regimen || '').toUpperCase()
+  if (r === 'NO_RESPONSABLE') return 'R-99-PN'
+  if (r === 'RST') return 'O-47'
+  return 'O-13'
+}
+
+const UUID_RE =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i
+
+function isUuid(value) {
+  return UUID_RE.test(String(value || '').trim())
+}
+
+function round2(n) {
+  return Math.round((Number(n) + Number.EPSILON) * 100) / 100
+}
+
+function extractErrorCodes(body) {
+  if (!body) return []
+  if (Array.isArray(body)) {
+    return body.map((e) => String(e?.code || '').trim()).filter(Boolean)
+  }
+  if (Array.isArray(body.errors)) {
+    return body.errors.map((e) => String(e?.code || '').trim()).filter(Boolean)
+  }
+  if (body.code) return [String(body.code)]
+  return []
+}
+
+function firstErrorMessage(body) {
+  if (!body) return ''
+  if (Array.isArray(body) && body[0]?.message) return String(body[0].message)
+  if (Array.isArray(body?.errors) && body.errors[0]?.message) return String(body.errors[0].message)
+  if (body.message) return String(body.message)
+  if (typeof body === 'string') return body
+  return ''
+}
+
+export async function ensureAlanubeSchema() {
+  if (!schemaReady) {
+    schemaReady = withPgClientInteractive(async (client) => {
+      const sql = await readFile(MIGRATION_FILE, 'utf8')
+      for (const statement of splitSqlStatements(sql)) {
+        await client.query(statement)
+      }
+    }).catch((error) => {
+      schemaReady = null
+      throw error
+    })
+  }
+  return schemaReady
+}
+
+async function alanubeFetch(path, { method = 'GET', body, idempotencyKey } = {}) {
+  const { baseUrl, token } = getAlanubeConfigFromEnv()
+  if (!token) {
+    const err = new Error('Falta ALANUBE_RESELLER_TOKEN en el entorno del servidor.')
+    err.code = 'ALANUBE_TOKEN_MISSING'
+    throw err
+  }
+  const url = `${baseUrl}${path.startsWith('/') ? path : `/${path}`}`
+  const headers = {
+    Authorization: `Bearer ${token}`,
+    Accept: 'application/json',
+  }
+  if (body !== undefined) headers['Content-Type'] = 'application/json'
+  if (idempotencyKey) headers['Idempotency-Key'] = idempotencyKey
+
+  const response = await fetch(url, {
+    method,
+    headers,
+    body: body === undefined ? undefined : JSON.stringify(body),
+  })
+  const text = await response.text()
+  let parsed = null
+  try {
+    parsed = text ? JSON.parse(text) : null
+  } catch {
+    parsed = text
+  }
+  return { ok: response.ok, status: response.status, body: parsed, headers: response.headers }
+}
+
+function rowConfig(row) {
+  if (!row) return null
+  return {
+    id: row.id,
+    clinica_id: row.clinica_id,
+    alanube_company_id: row.alanube_company_id,
+    company_status: row.company_status,
+    nit: row.nit,
+    dv: row.dv,
+    razon_social: row.razon_social,
+    tipo_persona: row.tipo_persona,
+    regimen_tributario: row.regimen_tributario,
+    responsabilidad_fiscal: row.responsabilidad_fiscal,
+    prefijo_fe: row.prefijo_fe,
+    resolucion_numero: row.resolucion_numero,
+    rango_desde: row.rango_desde == null ? null : Number(row.rango_desde),
+    rango_hasta: row.rango_hasta == null ? null : Number(row.rango_hasta),
+    fecha_desde: row.fecha_desde,
+    fecha_hasta: row.fecha_hasta,
+    consecutivo_actual: Number(row.consecutivo_actual) || 0,
+    servicios_salud_excluidos_iva: row.servicios_salud_excluidos_iva !== false,
+    created_at: row.created_at,
+    updated_at: row.updated_at,
+  }
+}
+
+function rowFactura(row) {
+  if (!row) return null
+  return {
+    id: row.id,
+    clinica_id: row.clinica_id,
+    paciente_id: row.paciente_id,
+    historia_clinica_id: row.historia_clinica_id,
+    recibo_caja_id: row.recibo_caja_id,
+    alanube_invoice_id: row.alanube_invoice_id,
+    prefijo: row.prefijo,
+    numero: Number(row.numero),
+    cufe: row.cufe,
+    estado: row.estado,
+    estado_dian: row.estado_dian,
+    subtotal: Number(row.subtotal) || 0,
+    total_iva: Number(row.total_iva) || 0,
+    total: Number(row.total) || 0,
+    xml_url: row.xml_url,
+    pdf_url: row.pdf_url,
+    rips_cuv: row.rips_cuv,
+    payload_enviado: row.payload_enviado,
+    respuesta_alanube: row.respuesta_alanube,
+    error_mensaje: row.error_mensaje,
+    created_at: row.created_at,
+    updated_at: row.updated_at,
+  }
+}
+
+export async function getConfiguracion(clinicaId) {
+  await ensureAlanubeSchema()
+  return withPgClientInteractive(async (client) => {
+    const { rows } = await client.query(
+      `SELECT * FROM clinica_alanube_config WHERE clinica_id::text = $1::text LIMIT 1`,
+      [String(clinicaId)],
+    )
+    return rowConfig(rows[0] || null)
+  })
+}
+
+/**
+ * Persiste config local y registra/actualiza empresa en Alanube.
+ */
+export async function guardarConfiguracionYRegistrarEmpresa(clinicaId, configData = {}) {
+  await ensureAlanubeSchema()
+  const clinica = String(clinicaId || '').trim()
+  if (!clinica) {
+    const err = new Error('clinicaId es obligatorio.')
+    err.code = 'VALIDATION'
+    throw err
+  }
+
+  const tipo = String(configData.tipo_persona || 'JURIDICA').toUpperCase()
+  const regimen = String(configData.regimen_tributario || 'ORDINARIO').toUpperCase()
+  if (tipo && !TIPO_PERSONA.has(tipo)) {
+    throw Object.assign(new Error('tipo_persona inválido.'), { code: 'VALIDATION' })
+  }
+  if (regimen && !REGIMENES.has(regimen)) {
+    throw Object.assign(new Error('regimen_tributario inválido.'), { code: 'VALIDATION' })
+  }
+
+  const companyPayload = mapCompanyPayloadFromConfig({ ...configData, tipo_persona: tipo, regimen_tributario: regimen })
+
+  return withPgClientInteractive(async (client) => {
+    await client.query('BEGIN')
+    try {
+      const existing = await client.query(
+        `SELECT * FROM clinica_alanube_config WHERE clinica_id::text = $1::text FOR UPDATE`,
+        [clinica],
+      )
+      const prev = existing.rows[0] || null
+      let alanubeCompanyId = prev?.alanube_company_id || null
+      let companyStatus = prev?.company_status || 'PENDING'
+
+      let remote
+      if (alanubeCompanyId) {
+        remote = await alanubeFetch(`/companies/${encodeURIComponent(alanubeCompanyId)}`, {
+          method: 'PATCH',
+          body: companyPayload,
+        })
+      } else {
+        remote = await alanubeFetch('/companies', { method: 'POST', body: companyPayload })
+      }
+
+      if (!remote.ok) {
+        const msg = firstErrorMessage(remote.body) || `Alanube companies HTTP ${remote.status}`
+        const err = new Error(msg)
+        err.code = extractErrorCodes(remote.body)[0] || 'ALANUBE_COMPANY'
+        err.status = remote.status
+        err.body = remote.body
+        throw err
+      }
+
+      alanubeCompanyId =
+        remote.body?.id || remote.body?.company?.id || alanubeCompanyId || null
+      const gov = String(remote.body?.governmentStatus || remote.body?.status || '').toUpperCase()
+      if (gov === 'AUTHORIZED' || gov === 'ACTIVE') companyStatus = 'ACTIVE'
+      else if (gov === 'SUSPENDED' || gov === 'INACTIVE') companyStatus = 'SUSPENDED'
+      else if (alanubeCompanyId) companyStatus = COMPANY_STATUSES.has(companyStatus) ? companyStatus : 'PENDING'
+
+      const params = [
+        clinica,
+        alanubeCompanyId,
+        companyStatus,
+        String(configData.nit || '').replace(/\D/g, ''),
+        String(configData.dv || '').replace(/\D/g, '').slice(0, 1),
+        String(configData.razon_social || '').trim(),
+        tipo,
+        regimen,
+        String(configData.responsabilidad_fiscal || companyPayload.regimeCode || '').trim(),
+        String(configData.prefijo_fe || '').trim().toUpperCase(),
+        String(configData.resolucion_numero || '').trim(),
+        configData.rango_desde == null || configData.rango_desde === '' ? null : Number(configData.rango_desde),
+        configData.rango_hasta == null || configData.rango_hasta === '' ? null : Number(configData.rango_hasta),
+        configData.fecha_desde || null,
+        configData.fecha_hasta || null,
+        configData.consecutivo_actual == null || configData.consecutivo_actual === ''
+          ? prev
+            ? Number(prev.consecutivo_actual) || 0
+            : 0
+          : Number(configData.consecutivo_actual) || 0,
+        configData.servicios_salud_excluidos_iva !== false,
+      ]
+
+      const { rows } = await client.query(
+        `INSERT INTO clinica_alanube_config (
+            clinica_id, alanube_company_id, company_status, nit, dv, razon_social,
+            tipo_persona, regimen_tributario, responsabilidad_fiscal, prefijo_fe,
+            resolucion_numero, rango_desde, rango_hasta, fecha_desde, fecha_hasta,
+            consecutivo_actual, servicios_salud_excluidos_iva, updated_at
+          ) VALUES (
+            $1::uuid, $2::text, $3::text, $4::text, $5::text, $6::text,
+            $7::text, $8::text, $9::text, $10::text,
+            $11::text, $12::int, $13::int, $14::date, $15::date,
+            $16::int, $17::boolean, NOW()
+          )
+          ON CONFLICT (clinica_id) DO UPDATE SET
+            alanube_company_id = EXCLUDED.alanube_company_id,
+            company_status = EXCLUDED.company_status,
+            nit = EXCLUDED.nit,
+            dv = EXCLUDED.dv,
+            razon_social = EXCLUDED.razon_social,
+            tipo_persona = EXCLUDED.tipo_persona,
+            regimen_tributario = EXCLUDED.regimen_tributario,
+            responsabilidad_fiscal = EXCLUDED.responsabilidad_fiscal,
+            prefijo_fe = EXCLUDED.prefijo_fe,
+            resolucion_numero = EXCLUDED.resolucion_numero,
+            rango_desde = EXCLUDED.rango_desde,
+            rango_hasta = EXCLUDED.rango_hasta,
+            fecha_desde = EXCLUDED.fecha_desde,
+            fecha_hasta = EXCLUDED.fecha_hasta,
+            consecutivo_actual = EXCLUDED.consecutivo_actual,
+            servicios_salud_excluidos_iva = EXCLUDED.servicios_salud_excluidos_iva,
+            updated_at = NOW()
+          RETURNING *`,
+        params,
+      )
+
+      await client.query('COMMIT')
+      return { config: rowConfig(rows[0]), alanube: remote.body }
+    } catch (error) {
+      try {
+        await client.query('ROLLBACK')
+      } catch {
+        /* ignore */
+      }
+      throw error
+    }
+  })
+}
+
+export async function consultarAdquiriente(tipoDocumento, numeroDocumento) {
+  const identificationType = mapDocTypeToDian(tipoDocumento)
+  const identificationNumber = String(numeroDocumento || '').replace(/\D/g, '')
+  if (!identificationType || !identificationNumber) {
+    throw Object.assign(new Error('tipoDocumento y numeroDocumento son obligatorios.'), {
+      code: 'VALIDATION',
+    })
+  }
+  const qs = new URLSearchParams({ identificationType, identificationNumber })
+  const remote = await alanubeFetch(`/acquirer-info?${qs.toString()}`)
+  if (!remote.ok) {
+    const err = new Error(firstErrorMessage(remote.body) || `acquirer-info HTTP ${remote.status}`)
+    err.code = extractErrorCodes(remote.body)[0] || 'ACQUIRER_INFO'
+    err.status = remote.status
+    throw err
+  }
+  return {
+    name: remote.body?.name || remote.body?.receiverName || null,
+    email: remote.body?.email || remote.body?.receiverEmail || null,
+    identificationType,
+    identificationNumber,
+    raw: remote.body,
+  }
+}
+
+function mapDocTypeToDian(tipo) {
+  const t = String(tipo || '').trim().toUpperCase()
+  const map = {
+    RC: '11',
+    TI: '12',
+    CC: '13',
+    TE: '21',
+    CE: '22',
+    NIT: '31',
+    PP: '41',
+    PA: '41',
+    DIE: '42',
+    PEP: '47',
+    PPT: '48',
+    NUIP: '50',
+    NU: '91',
+    '11': '11',
+    '12': '12',
+    '13': '13',
+    '21': '21',
+    '22': '22',
+    '31': '31',
+    '41': '41',
+    '42': '42',
+    '47': '47',
+    '48': '48',
+    '50': '50',
+    '91': '91',
+  }
+  return map[t] || ''
+}
+
+function mapPaymentMethod(medioPago) {
+  const m = String(medioPago || '').toLowerCase()
+  if (m.includes('credito') || m === '2') return { type: '2', method: '10' }
+  // Contado / efectivo / transferencia / tarjeta → contado
+  return { type: '1', method: '10' }
+}
+
+/**
+ * Emite FE con consecutivo atómico (BEGIN + FOR UPDATE).
+ */
+export async function emitirFacturaElectronica({
+  clinicaId,
+  usuarioId,
+  pacienteId,
+  historiaClinicaId = null,
+  reciboCajaId = null,
+  items = [],
+  medioPago = 'contado',
+  observaciones = '',
+  customer = {},
+  ripsCuv = null,
+} = {}) {
+  await ensureAlanubeSchema()
+  const clinica = String(clinicaId || '').trim()
+  const paciente = String(pacienteId || '').trim()
+  if (!clinica || !paciente) {
+    throw Object.assign(new Error('clinicaId y pacienteId son obligatorios.'), { code: 'VALIDATION' })
+  }
+  if (!Array.isArray(items) || items.length === 0) {
+    throw Object.assign(new Error('Debe enviar al menos un ítem.'), { code: 'VALIDATION' })
+  }
+
+  return withPgClientInteractive(async (client) => {
+    await client.query('BEGIN')
+    let reserved = null
+    let facturaId = null
+    try {
+      const { rows: cfgRows } = await client.query(
+        `SELECT * FROM clinica_alanube_config WHERE clinica_id::text = $1::text FOR UPDATE`,
+        [clinica],
+      )
+      const cfg = cfgRows[0]
+      if (!cfg?.alanube_company_id) {
+        throw Object.assign(new Error('La clínica no tiene empresa Alanube registrada.'), {
+          code: 'COMPANY_MISSING',
+        })
+      }
+
+      reserved = assertAndNextConsecutivo(cfg)
+      await client.query(
+        `UPDATE clinica_alanube_config
+            SET consecutivo_actual = $2::int, updated_at = NOW()
+          WHERE clinica_id::text = $1::text`,
+        [clinica, reserved.numero],
+      )
+
+      const mapped = mapOdontologyItemsToAlanube(items, {
+        serviciosSaludExcluidosIva: cfg.servicios_salud_excluidos_iva !== false,
+      })
+      const payment = mapPaymentMethod(medioPago)
+      const notes = String(observaciones || '').trim()
+        ? [String(observaciones).trim().slice(0, 5000)]
+        : undefined
+
+      const customerIdentificationType = mapDocTypeToDian(
+        customer.identificationType || customer.tipoDocumento || 'CC',
+      )
+      const customerNumber = String(
+        customer.identificationNumber || customer.numeroDocumento || '',
+      ).replace(/\D/g, '')
+
+      const payload = {
+        documentType: '01',
+        number: reserved.numero,
+        note: notes,
+        resolution: {
+          prefix: reserved.prefijo,
+          resolutionNumber: reserved.resolucion,
+        },
+        company: { id: cfg.alanube_company_id },
+        customer: {
+          identification: {
+            type: customerIdentificationType || '13',
+            number: customerNumber,
+          },
+          name: String(customer.name || customer.nombre || 'Paciente').trim() || 'Paciente',
+          legalOrganizationType:
+            String(customer.legalOrganizationType || '').toLowerCase() === 'company'
+              ? 'company'
+              : 'person',
+          email: customer.email || undefined,
+        },
+        items: mapped.items,
+        payments: [
+          {
+            paymentForm: payment.type,
+            paymentMethod: payment.method,
+          },
+        ],
+        totalAmounts: {
+          grossTotal: mapped.subtotal,
+          taxableAmount: mapped.subtotal,
+          taxAmount: mapped.totalIva,
+          payableAmount: mapped.total,
+        },
+      }
+
+      facturaId = randomUUID()
+      const historiaUuid = isUuid(historiaClinicaId) ? String(historiaClinicaId) : null
+      const reciboUuid = isUuid(reciboCajaId) ? String(reciboCajaId) : null
+      // paciente_id: se acepta UUID de pacientes; si aún no está en espejo Postgres, falla con FK clara.
+      await client.query(
+        `INSERT INTO facturas_electronicas (
+            id, clinica_id, paciente_id, historia_clinica_id, recibo_caja_id,
+            prefijo, numero, estado, subtotal, total_iva, total,
+            rips_cuv, payload_enviado, created_at, updated_at
+          ) VALUES (
+            $1::uuid, $2::uuid, $3::uuid, $4::uuid, $5::uuid,
+            $6::text, $7::int, 'PENDING', $8::numeric, $9::numeric, $10::numeric,
+            $11::text, $12::jsonb, NOW(), NOW()
+          )`,
+        [
+          facturaId,
+          clinica,
+          paciente,
+          historiaUuid,
+          reciboUuid,
+          reserved.prefijo,
+          reserved.numero,
+          mapped.subtotal,
+          mapped.totalIva,
+          mapped.total,
+          ripsCuv || null,
+          JSON.stringify(payload),
+        ],
+      )
+
+      const idempotencyKey = randomUUID()
+      const remote = await alanubeFetch('/invoices', {
+        method: 'POST',
+        body: payload,
+        idempotencyKey,
+      })
+
+      if (!remote.ok) {
+        const interpreted = interpretAlanubeInvoiceError(remote.body, remote.status)
+        if (interpreted.action === 'SYNC_EXISTING') {
+          const synced = await syncExistingByNumber(client, {
+            clinicaId: clinica,
+            companyId: cfg.alanube_company_id,
+            prefijo: reserved.prefijo,
+            numero: reserved.numero,
+            facturaId,
+            respuesta: remote.body,
+          })
+          await client.query('COMMIT')
+          return { factura: synced, meta: mapped.meta, interpreted }
+        }
+
+        await client.query(
+          `UPDATE facturas_electronicas
+              SET estado = $2::text,
+                  error_mensaje = $3::text,
+                  respuesta_alanube = $4::jsonb,
+                  updated_at = NOW()
+            WHERE id::text = $1::text`,
+          [
+            facturaId,
+            interpreted.estado,
+            interpreted.message,
+            JSON.stringify(remote.body ?? { status: remote.status }),
+          ],
+        )
+        await client.query('COMMIT')
+        if (interpreted.action === 'MARK_PROCESSING') {
+          return {
+            factura: await getFacturaById(client, facturaId),
+            meta: mapped.meta,
+            interpreted,
+          }
+        }
+        const err = new Error(interpreted.message)
+        err.code = interpreted.code
+        err.facturaId = facturaId
+        throw err
+      }
+
+      const files = remote.body?.files || {}
+      const mappedState = mapRemoteInvoiceState(remote.body)
+      await client.query(
+        `UPDATE facturas_electronicas
+            SET alanube_invoice_id = $2::text,
+                cufe = $3::text,
+                estado = $4::text,
+                estado_dian = $5::text,
+                xml_url = $6::text,
+                pdf_url = $7::text,
+                respuesta_alanube = $8::jsonb,
+                error_mensaje = NULL,
+                updated_at = NOW()
+          WHERE id::text = $1::text`,
+        [
+          facturaId,
+          remote.body?.id || null,
+          remote.body?.cufe || null,
+          mappedState.estado,
+          mappedState.estado_dian,
+          files.xml || remote.body?.xmlUrl || null,
+          files.pdf || remote.body?.pdfUrl || null,
+          JSON.stringify(remote.body),
+        ],
+      )
+
+      await client.query('COMMIT')
+      return {
+        factura: await getFacturaById(null, facturaId),
+        meta: mapped.meta,
+        alanube: remote.body,
+        reservedBy: usuarioId || null,
+      }
+    } catch (error) {
+      try {
+        await client.query('ROLLBACK')
+      } catch {
+        /* ignore */
+      }
+      throw error
+    }
+  })
+}
+
+async function getFacturaById(client, facturaId) {
+  const run = async (c) => {
+    const { rows } = await c.query(
+      `SELECT * FROM facturas_electronicas WHERE id::text = $1::text LIMIT 1`,
+      [String(facturaId)],
+    )
+    return rowFactura(rows[0] || null)
+  }
+  if (client) return run(client)
+  return withPgClientInteractive(run)
+}
+
+async function syncExistingByNumber(client, { clinicaId, companyId, prefijo, numero, facturaId, respuesta }) {
+  const qs = new URLSearchParams({
+    company: String(companyId),
+    limit: '20',
+  })
+  const list = await alanubeFetch(`/invoices?${qs.toString()}`)
+  let match = null
+  const rows = Array.isArray(list.body)
+    ? list.body
+    : list.body?.invoices || list.body?.data || []
+  if (Array.isArray(rows)) {
+    match = rows.find(
+      (inv) =>
+        Number(inv.number) === Number(numero) &&
+        String(inv.prefix || inv.resolution?.prefix || '').toUpperCase() ===
+          String(prefijo).toUpperCase(),
+    )
+  }
+
+  const remote = match
+    ? await alanubeFetch(`/invoices/${encodeURIComponent(match.id)}`)
+    : { ok: false, body: respuesta }
+  const body = remote.ok ? remote.body : match || respuesta
+  const mappedState = mapRemoteInvoiceState(body || {})
+  const files = body?.files || {}
+
+  await client.query(
+    `UPDATE facturas_electronicas
+        SET alanube_invoice_id = COALESCE($2::text, alanube_invoice_id),
+            cufe = COALESCE($3::text, cufe),
+            estado = $4::text,
+            estado_dian = $5::text,
+            xml_url = COALESCE($6::text, xml_url),
+            pdf_url = COALESCE($7::text, pdf_url),
+            respuesta_alanube = $8::jsonb,
+            error_mensaje = NULL,
+            updated_at = NOW()
+      WHERE id::text = $1::text`,
+    [
+      facturaId,
+      body?.id || null,
+      body?.cufe || null,
+      mappedState.estado === 'PROCESSING' ? 'ACCEPTED' : mappedState.estado,
+      mappedState.estado_dian || 'ACCEPTED',
+      files.xml || body?.xmlUrl || null,
+      files.pdf || body?.pdfUrl || null,
+      JSON.stringify(body || { note: 'AEP6009 sync' }),
+    ],
+  )
+  return getFacturaById(client, facturaId)
+}
+
+export async function listarFacturas(clinicaId, { pacienteId, estado, limit = 50 } = {}) {
+  await ensureAlanubeSchema()
+  return withPgClientInteractive(async (client) => {
+    const params = [String(clinicaId)]
+    let sql = `SELECT * FROM facturas_electronicas WHERE clinica_id::text = $1::text`
+    if (pacienteId) {
+      params.push(String(pacienteId))
+      sql += ` AND paciente_id::text = $${params.length}::text`
+    }
+    if (estado) {
+      params.push(String(estado))
+      sql += ` AND estado = $${params.length}::text`
+    }
+    params.push(Math.min(Math.max(Number(limit) || 50, 1), 200))
+    sql += ` ORDER BY created_at DESC LIMIT $${params.length}::int`
+    const { rows } = await client.query(sql, params)
+    return rows.map(rowFactura)
+  })
+}
+
+export async function sincronizarFactura(clinicaId, facturaId) {
+  await ensureAlanubeSchema()
+  return withPgClientInteractive(async (client) => {
+    const { rows } = await client.query(
+      `SELECT * FROM facturas_electronicas
+        WHERE id::text = $1::text AND clinica_id::text = $2::text
+        LIMIT 1`,
+      [String(facturaId), String(clinicaId)],
+    )
+    const local = rows[0]
+    if (!local) {
+      throw Object.assign(new Error('Factura no encontrada.'), { code: 'NOT_FOUND', status: 404 })
+    }
+    if (!local.alanube_invoice_id) {
+      throw Object.assign(new Error('La factura no tiene alanube_invoice_id para sincronizar.'), {
+        code: 'MISSING_REMOTE_ID',
+      })
+    }
+
+    const remote = await alanubeFetch(`/invoices/${encodeURIComponent(local.alanube_invoice_id)}`)
+    if (!remote.ok) {
+      throw Object.assign(new Error(firstErrorMessage(remote.body) || 'No se pudo sincronizar.'), {
+        code: extractErrorCodes(remote.body)[0] || 'SYNC_FAILED',
+        status: remote.status,
+      })
+    }
+
+    const mappedState = mapRemoteInvoiceState(remote.body)
+    const files = remote.body?.files || {}
+    await client.query(
+      `UPDATE facturas_electronicas
+          SET cufe = COALESCE($2::text, cufe),
+              estado = $3::text,
+              estado_dian = $4::text,
+              xml_url = COALESCE($5::text, xml_url),
+              pdf_url = COALESCE($6::text, pdf_url),
+              respuesta_alanube = $7::jsonb,
+              error_mensaje = NULL,
+              updated_at = NOW()
+        WHERE id::text = $1::text`,
+      [
+        local.id,
+        remote.body?.cufe || null,
+        mappedState.estado,
+        mappedState.estado_dian,
+        files.xml || remote.body?.xmlUrl || null,
+        files.pdf || remote.body?.pdfUrl || null,
+        JSON.stringify(remote.body),
+      ],
+    )
+    return getFacturaById(client, local.id)
+  })
+}
+
+export async function emitirNotaCredito({ clinicaId, facturaId, motivo, items = [] } = {}) {
+  await ensureAlanubeSchema()
+  return withPgClientInteractive(async (client) => {
+    const { rows } = await client.query(
+      `SELECT f.*, c.alanube_company_id, c.prefijo_fe
+         FROM facturas_electronicas f
+         JOIN clinica_alanube_config c ON c.clinica_id = f.clinica_id
+        WHERE f.id::text = $1::text AND f.clinica_id::text = $2::text
+        LIMIT 1`,
+      [String(facturaId), String(clinicaId)],
+    )
+    const factura = rows[0]
+    if (!factura) {
+      throw Object.assign(new Error('Factura no encontrada.'), { code: 'NOT_FOUND', status: 404 })
+    }
+    if (!factura.cufe) {
+      throw Object.assign(new Error('La factura no tiene CUFE para referenciar la nota crédito.'), {
+        code: 'MISSING_CUFE',
+      })
+    }
+
+    const mapped = mapOdontologyItemsToAlanube(
+      items.length
+        ? items
+        : [{ code: 'NC', description: motivo || 'Nota crédito', quantity: 1, unitPrice: Number(factura.total) || 0 }],
+      { serviciosSaludExcluidosIva: true },
+    )
+
+    const payload = {
+      documentType: '91',
+      number: Number(factura.numero),
+      conceptCode: '2',
+      note: motivo ? [String(motivo).slice(0, 5000)] : undefined,
+      associatedDocuments: [
+        {
+          date: (factura.created_at ? new Date(factura.created_at) : new Date())
+            .toISOString()
+            .slice(0, 10),
+          documentType: '01',
+          number: Number(factura.numero),
+          prefix: factura.prefijo,
+          uuid: factura.cufe,
+        },
+      ],
+      company: { id: factura.alanube_company_id },
+      customer: factura.payload_enviado?.customer || {
+        identification: { type: '13', number: '0' },
+        name: 'Paciente',
+        legalOrganizationType: 'person',
+      },
+      items: mapped.items,
+      totalAmounts: {
+        grossTotal: mapped.subtotal,
+        taxableAmount: mapped.subtotal,
+        taxAmount: mapped.totalIva,
+        payableAmount: mapped.total,
+      },
+    }
+
+    const remote = await alanubeFetch('/credit-notes', {
+      method: 'POST',
+      body: payload,
+      idempotencyKey: randomUUID(),
+    })
+    if (!remote.ok) {
+      throw Object.assign(new Error(firstErrorMessage(remote.body) || 'Error al emitir nota crédito.'), {
+        code: extractErrorCodes(remote.body)[0] || 'CREDIT_NOTE',
+        status: remote.status,
+        body: remote.body,
+      })
+    }
+
+    return {
+      creditNote: remote.body,
+      facturaId: factura.id,
+      cude: remote.body?.cude || null,
+    }
+  })
+}
+
+/**
+ * Webhook público idempotente: invoices.emissionFinished / creditNotes.emissionFinished.
+ */
+export async function procesarWebhook(eventoPayload = {}) {
+  await ensureAlanubeSchema()
+  const invoice = eventoPayload.invoice || null
+  const creditNote = eventoPayload.creditNote || null
+
+  if (invoice) {
+    return applyDocumentWebhook('invoice', invoice)
+  }
+  if (creditNote) {
+    return applyDocumentWebhook('credit-note', creditNote)
+  }
+
+  // Algunos providers envían el documento en la raíz
+  if (eventoPayload.id && (eventoPayload.cufe || eventoPayload.type === 'invoice')) {
+    return applyDocumentWebhook('invoice', eventoPayload)
+  }
+
+  return { applied: false, reason: 'unknown_event' }
+}
+
+async function applyDocumentWebhook(kind, doc) {
+  const remoteId = String(doc.id || '').trim()
+  const cufeOrCude = String(doc.cufe || doc.cude || '').trim() || null
+  const mappedState = mapRemoteInvoiceState(doc)
+  const files = doc.files || {}
+
+  return withPgClientInteractive(async (client) => {
+    let local = null
+    if (remoteId) {
+      const byRemote = await client.query(
+        `SELECT * FROM facturas_electronicas WHERE alanube_invoice_id::text = $1::text LIMIT 1`,
+        [remoteId],
+      )
+      local = byRemote.rows[0] || null
+    }
+    if (!local && cufeOrCude && kind === 'invoice') {
+      const byCufe = await client.query(
+        `SELECT * FROM facturas_electronicas WHERE cufe::text = $1::text LIMIT 1`,
+        [cufeOrCude],
+      )
+      local = byCufe.rows[0] || null
+    }
+
+    if (!local) {
+      return { applied: false, reason: 'factura_not_found', kind, remoteId }
+    }
+
+    const incoming = {
+      estado: mappedState.estado,
+      estado_dian: mappedState.estado_dian,
+      cufe: kind === 'invoice' ? cufeOrCude : local.cufe,
+    }
+    if (!shouldApplyWebhookUpdate(local, incoming)) {
+      return { applied: false, reason: 'idempotent_skip', facturaId: local.id }
+    }
+
+    await client.query(
+      `UPDATE facturas_electronicas
+          SET cufe = COALESCE($2::text, cufe),
+              estado = $3::text,
+              estado_dian = $4::text,
+              xml_url = COALESCE($5::text, xml_url),
+              pdf_url = COALESCE($6::text, pdf_url),
+              respuesta_alanube = $7::jsonb,
+              error_mensaje = NULL,
+              updated_at = NOW()
+        WHERE id::text = $1::text`,
+      [
+        local.id,
+        incoming.cufe,
+        incoming.estado,
+        incoming.estado_dian,
+        files.xml || doc.xmlUrl || null,
+        files.pdf || doc.pdfUrl || null,
+        JSON.stringify({ webhook: kind, ...doc }),
+      ],
+    )
+
+    return { applied: true, facturaId: local.id, estado: incoming.estado }
+  })
+}
+
+export function verifyWebhookSecret(req) {
+  const expected = getAlanubeConfigFromEnv().webhookSecret
+  if (!expected) return true
+  const header =
+    req.headers['x-api-key'] ||
+    req.headers['x-webhook-secret'] ||
+    req.query?.secret ||
+    ''
+  return String(header) === expected
+}

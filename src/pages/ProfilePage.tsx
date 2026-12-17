@@ -11,6 +11,7 @@ import { LocalBackupPanel } from '@/components/backup/LocalBackupPanel'
 import { ClearTestDatabasePanel } from '@/components/settings/ClearTestDatabasePanel'
 import { GoogleDriveIntegration } from '@/components/settings/GoogleDriveIntegration'
 import { MailSettingsPanel } from '@/components/settings/MailSettingsPanel'
+import { ConfiguracionAlanubeTab } from '@/components/facturacion/ConfiguracionAlanubeTab'
 import {
   DocumentIdentityField,
   RepsHabilitationField,
@@ -629,6 +630,8 @@ export function ProfilePage() {
       </form>
 
       <GoogleDriveIntegration />
+
+      {puedeConfigurarSedeYEquipo ? <ConfiguracionAlanubeTab /> : null}
 
       {/* Solo God Mode: nunca admin de clínica, odontólogo, asistente, colaborador ni demo. */}
       {canManagePlatformMailSettings() ? <MailSettingsPanel /> : null}

@@ -117,6 +117,7 @@ import {
   type PatientPaymentDocumentEntry,
 } from './PatientPaymentDocumentsBox'
 import { SharedDocumentBox } from './SharedDocumentBox'
+import { ModalEmitirFacturaElectronica } from '@/components/facturacion/ModalEmitirFacturaElectronica'
 
 interface PaymentControlFormProps {
   paymentControlLines: PaymentControlLine[]
@@ -373,6 +374,7 @@ export function PaymentControlForm({
   } | null>(null)
   const [creditNoteBusy, setCreditNoteBusy] = useState(false)
   const [creditNoteMessage, setCreditNoteMessage] = useState<string | null>(null)
+  const [alanubeFeOpen, setAlanubeFeOpen] = useState(false)
 
   useEffect(() => {
     if (!clinicalPaymentsNeedAutoInvoices({ paymentControl })) return
@@ -1128,6 +1130,15 @@ export function PaymentControlForm({
           <button type="button" onClick={addProcedure} className="btn-primary text-xs">
             Agregar procedimiento
           </button>
+          <button
+            type="button"
+            onClick={() => setAlanubeFeOpen(true)}
+            disabled={!patientId || paymentControlLines.length === 0}
+            className="btn-secondary text-xs disabled:cursor-not-allowed disabled:opacity-50"
+            title="Emite FEV DIAN vía Alanube; no reemplaza el recibo de caja interno"
+          >
+            Emitir Factura Electrónica (DIAN)
+          </button>
           {selectedBundle.length >= 2 && (
             <button
               type="button"
@@ -1833,6 +1844,26 @@ export function PaymentControlForm({
         onSubmit={handleCreditNoteSubmit}
       />
       <InvoiceViewModal view={invoiceView} onClose={() => setInvoiceView(null)} />
+      <ModalEmitirFacturaElectronica
+        open={alanubeFeOpen}
+        onClose={() => setAlanubeFeOpen(false)}
+        patientId={patientId}
+        patientName={patientName}
+        patientDocumentNumber={String(patientDocument || '').replace(/\D/g, '')}
+        historiaClinicaId={clinicalRecordId != null ? String(clinicalRecordId) : null}
+        items={paymentControlLines
+          .filter((line) => String(line.procedure || '').trim() || String(line.cupsCode || '').trim())
+          .map((line) => ({
+            cups: String(line.cupsCode || '').replace(/\D/g, '') || undefined,
+            code: String(line.cupsCode || '').replace(/\D/g, '') || undefined,
+            description: String(line.procedure || 'Servicio odontológico').trim(),
+            quantity: Math.max(1, Number(line.quantity) || 1),
+            unitPrice: lineBillablePrice(line),
+          }))}
+        onEmitted={() => {
+          setPaymentNotice('Factura electrónica DIAN (Alanube) emitida. El recibo interno no se modificó.')
+        }}
+      />
     </section>
   )
 }
