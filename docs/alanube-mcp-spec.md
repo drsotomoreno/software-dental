@@ -122,12 +122,14 @@ Cuerpo de error típico: arreglo `[{ "code", "message" }]`.
 
 - `documentType` — `01`…`08` (estándar, exportación, mandato, contingencia, etc.)
 - `number`
-- `resolution` (resolución DIAN de numeración)
-- `company` (al menos `id` de la empresa Alanube; datos fiscales salen del registro)
-- `customer`
-- `items[]`
-- `payments[]`
-- `totalAmounts`
+- `resolution` (requeridos: `resolutionNumber`, `minNumber`, `maxNumber`, `startDate`, `endDate`, `technicalKey`; Sandbox: prefijo `SETP` / `18760000001`)
+- `company` (al menos `id`; conviene `email` + `address`)
+- `customer` (flat COL: `name`, `organizationType`, `identificationType`, `identificationNumber`, …)
+- `items[]` (incl. `unitCode`, `subtotal`, `taxAmount`, `taxes[]` con `taxCode` / `taxPercentage`)
+- `payments[]` (`paymentForm`, `paymentMethod`)
+- `totalAmounts` — campos: `grossTotal`, `taxableTotal`, `taxTotal`, `discountTotal`, `chargeTotal`, `advanceTotal`, `payableTotal`
+
+`GET /invoices/{id}` responde anidado: `{ invoice: {...}, files: {...} }`. El id también puede ir embebido en la URL S3 de `files.xml`.
 
 Opcionales frecuentes: `note[]`, `healthSectorGeneral` (sector salud), `invoicePeriod`, referencias, `Idempotency-Key`.
 

@@ -8,6 +8,9 @@ import { fileURLToPath } from 'node:url'
 import test from 'node:test'
 import {
   assertAndNextConsecutivo,
+  buildAlanubeCustomer,
+  buildAlanubeResolution,
+  extractAlanubeInvoiceId,
   interpretAlanubeInvoiceError,
   mapOdontologyItemsToAlanube,
   mapRemoteInvoiceState,
@@ -93,7 +96,9 @@ test('exclusión de IVA en servicios de salud (default)', () => {
   assert.equal(mapped.totalIva, 0)
   assert.equal(mapped.total, 180000)
   assert.ok(mapped.meta.every((m) => m.excludedIva === true))
-  assert.ok(mapped.items.every((i) => i.taxes?.[0]?.rate === 0))
+  assert.ok(mapped.items.every((i) => i.taxes?.[0]?.taxPercentage === '0.00'))
+  assert.equal(mapped.totalAmounts.taxTotal, 0)
+  assert.equal(mapped.totalAmounts.payableTotal, 180000)
 })
 
 test('IVA 19% cuando servicios_salud_excluidos_iva=false o taxed=true', () => {
@@ -141,6 +146,39 @@ test('webhook idempotente: no reaplica mismo veredicto', () => {
   assert.equal(
     shouldApplyWebhookUpdate(current, { estado: 'REJECTED', estado_dian: 'REJECTED', cufe: 'abc' }),
     true,
+  )
+})
+
+test('buildAlanubeResolution completa campos Sandbox COL', () => {
+  const prev = process.env.ALANUBE_ENV
+  process.env.ALANUBE_ENV = 'sandbox'
+  const res = buildAlanubeResolution({ prefijo_fe: 'SETP', resolucion_numero: '18760000001' })
+  assert.equal(res.prefix, 'SETP')
+  assert.equal(res.minNumber, 990000000)
+  assert.ok(res.technicalKey)
+  process.env.ALANUBE_ENV = prev
+})
+
+test('buildAlanubeCustomer usa identificación flat COL', () => {
+  const c = buildAlanubeCustomer({
+    tipoDocumento: 'CC',
+    numeroDocumento: '222222222222',
+    name: 'Paciente Prueba',
+  })
+  assert.equal(c.identificationType, '13')
+  assert.equal(c.identificationNumber, '222222222222')
+  assert.equal(c.organizationType, 2)
+})
+
+test('extractAlanubeInvoiceId lee id directo o desde URL S3 del XML', () => {
+  assert.equal(extractAlanubeInvoiceId({ id: '01ABC' }), '01ABC')
+  assert.equal(
+    extractAlanubeInvoiceId({
+      files: {
+        xml: 'https://example.com/companies/X/invoices/01MA2693EZ49DHN45NJRQNFTAF/fv.xml?sig=1',
+      },
+    }),
+    '01MA2693EZ49DHN45NJRQNFTAF',
   )
 })
 
