@@ -46,8 +46,8 @@ export function opcionDesdePago(pago: PagoVinculable): OpcionPagoPaciente {
 
 export function opcionDesdeFactura(factura: Pick<
   ElectronicInvoice,
-  'id' | 'invoiceNumber' | 'issueDate' | 'netPayable' | 'items' | 'status'
->): OpcionPagoPaciente {
+  'id' | 'invoiceNumber' | 'issueDate' | 'netPayable' | 'status'
+> & { items?: Array<{ description?: string | null }> }): OpcionPagoPaciente {
   const concepto = factura.items?.find((item) => item.description?.trim())?.description?.trim()
   return {
     id: factura.id,
@@ -66,7 +66,11 @@ function claveOpcion(opcion: OpcionPagoPaciente): string {
 /** Une abonos de la historia y FEV del paciente, sin repetir el mismo comprobante. */
 export function armarOpcionesPago(input: {
   pagos?: PagoVinculable[]
-  facturas?: Array<Pick<ElectronicInvoice, 'id' | 'invoiceNumber' | 'issueDate' | 'netPayable' | 'items' | 'status'>>
+  facturas?: Array<
+    Pick<ElectronicInvoice, 'id' | 'invoiceNumber' | 'issueDate' | 'netPayable' | 'status'> & {
+      items?: Array<{ description?: string | null }>
+    }
+  >
 }): OpcionPagoPaciente[] {
   const map = new Map<string, OpcionPagoPaciente>()
 

@@ -13,6 +13,7 @@ import type { RipsValidationIssue } from '@/types/rips'
 import type { RipsSourceRecord } from '@/utils/rips'
 import { getBillingModalitySettings } from '@/services/billingModalityService'
 import { radicarPaqueteRipsUnificado } from '@/services/ripsRadicacionUnificada'
+import { listarFacturasAlanubeDePacientes } from '@/services/alanubeRipsBridge'
 import { saveTemporaryRips } from '@/services/ripsTemporalService'
 import { idsNotaDeFuentes } from '@/utils/ripsCuvNota'
 import {
@@ -199,10 +200,12 @@ export function RipsExportPage() {
         user.perfilFiscal ?? getBillingModalitySettings().perfilFiscal,
       )
       const noObligado = isNoObligadoFev(perfilFiscal)
-      const invoices =
+      const invoicesDexie =
         patient.id == null
           ? []
           : await db.electronicInvoices.where('patientId').equals(String(patient.id)).toArray()
+      const invoicesAlanube = await listarFacturasAlanubeDePacientes([patient]).catch(() => [])
+      const invoices = [...invoicesDexie, ...invoicesAlanube]
       const numFactura = noObligado
         ? null
         : normalizeRipsNumFactura(pickInvoiceNumberForRips([atencion], invoices))
@@ -218,7 +221,10 @@ export function RipsExportPage() {
         return
       }
 
-      const cufe = cufeDeAtenciones([attention.record], facturasDelPaquete([attention.record], invoices))
+      const cufe = cufeDeAtenciones(
+        [attention.record],
+        [...facturasDelPaquete([attention.record], invoicesDexie), ...invoicesAlanube],
+      )
       const clasificacion = clasificarRadicacionRips({
         vinculaciones: vinculosDeAtenciones([attention.record]),
         cufe,

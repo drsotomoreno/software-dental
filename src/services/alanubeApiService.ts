@@ -29,6 +29,7 @@ export type AlanubeFactura = {
   id: string
   clinica_id: string
   paciente_id: string
+  historia_clinica_id?: string | null
   prefijo: string
   numero: number
   cufe?: string | null

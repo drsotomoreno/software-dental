@@ -3,6 +3,7 @@ import test from 'node:test'
 import { config } from '../config.js'
 import { MuvInfrastructureError } from './sisproMuvService.js'
 import { payloadParaAuditoria, transmitirLote, transmitirRips } from './ripsTransmissionService.js'
+import { hidratarSobreFevDesdeAlanube } from './alanubeFevRipsBridge.js'
 
 const CUV = 'cd'.repeat(48)
 
@@ -22,6 +23,7 @@ function depsDe(service, extra = {}) {
         estados.push({ evolutionId, patch })
         return { updated: true }
       },
+      hidratarFev: async (envelope) => envelope,
       ...extra,
     },
   }
@@ -261,6 +263,94 @@ test('en sandbox Exportar no contacta el MUV y devuelve un CUV de prueba', async
     config.minsalud.sandbox = prevSandbox
     globalThis.fetch = prevFetch
   }
+})
+
+test('un paquete FEV completa el XML desde facturas_electronicas', async () => {
+  let recibido = null
+  const xml = '<Invoice>fev</Invoice>'
+  const { deps } = depsDe(
+    {
+      async enviar(envelope) {
+        recibido = envelope
+        return {
+          success: true,
+          cuv: CUV,
+          errors: [],
+          httpStatus: 200,
+          canal: 'fev',
+          durationMs: 1,
+          response: { ResultState: true, CodigoUnicoValidacion: CUV },
+        }
+      },
+    },
+    {
+      hidratarFev: hidratarSobreFevDesdeAlanube,
+      withPg: async (fn) =>
+        fn({
+          query: async () => ({
+            rows: [
+              {
+                id: 'fe-1',
+                prefijo: 'SETP',
+                numero: 992209948,
+                cufe: 'CUFE-1',
+                estado: 'ACCEPTED',
+                xml_url: 'https://example-bucket.s3.amazonaws.com/fv.xml',
+              },
+            ],
+          }),
+        }),
+      fetchImpl: async () => ({
+        ok: true,
+        arrayBuffer: async () => Buffer.from(xml),
+      }),
+    },
+  )
+
+  const result = await transmitirRips(
+    { rips: { numFactura: 'SETP992209948', usuarios: [] }, cufe: 'CUFE-1', evolutionId: 'evo-fev' },
+    { user: { id: 'user-1', clinicId: 'clinica-1' }, modo: 'single' },
+    deps,
+  )
+
+  assert.equal(result.success, true)
+  assert.equal(recibido.cufe, 'CUFE-1')
+  assert.equal(recibido.xmlFevFile, xml)
+  assert.equal(recibido.rips.numFactura, 'SETP992209948')
+})
+
+test('un RIPS sin factura no consulta facturas_electronicas', async () => {
+  let consulted = false
+  const { deps } = depsDe(
+    {
+      async enviar() {
+        return {
+          success: true,
+          cuv: CUV,
+          errors: [],
+          httpStatus: 200,
+          canal: 'sin_factura',
+          durationMs: 1,
+          response: { ResultState: true, CodigoUnicoValidacion: CUV },
+        }
+      },
+    },
+    {
+      hidratarFev: hidratarSobreFevDesdeAlanube,
+      withPg: async () => {
+        consulted = true
+        return null
+      },
+    },
+  )
+  const result = await transmitirRips(
+    { rips: { numFactura: 'FV20261027106893', usuarios: [] }, evolutionId: 'evo-sf' },
+    { user: { id: 'user-1', clinicId: 'clinica-1' }, modo: 'single' },
+    deps,
+  )
+  assert.equal(result.success, true)
+  assert.equal(consulted, false)
+  assert.equal(result.canal, 'sin_factura')
 })
 
 test('el lote sigue con el siguiente RIPS cuando uno falla', async () => {

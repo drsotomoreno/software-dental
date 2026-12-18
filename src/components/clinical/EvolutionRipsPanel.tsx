@@ -6,6 +6,11 @@ import { useAuth } from '@/contexts/AuthContext'
 import { useToast } from '@/hooks/useToast'
 import { logAuditEvent } from '@/services/auditService'
 import { listPatientElectronicInvoices } from '@/services/invoiceService'
+import {
+  cufeDesdeFacturasAlanube,
+  listarFacturasAlanubeDePacientes,
+  listarFacturasAlanubeParaRips,
+} from '@/services/alanubeRipsBridge'
 import { buscarCuvNotaEnDexie } from '@/services/ripsCuvDexieLookup'
 import { radicarPaqueteRipsUnificado } from '@/services/ripsRadicacionUnificada'
 import { Toast } from '@/components/ui/Toast'
@@ -46,7 +51,7 @@ import {
   etiquetaOpcionPago,
   type PagoVinculable,
 } from '@/utils/evolutionPaymentOptions'
-import { toDexiePrimaryKey, toPatientForeignKey } from '@/utils/patientId'
+import { getPatientByRouteId, patientIdentityKeys, toDexiePrimaryKey, toPatientForeignKey } from '@/utils/patientId'
 import { Cie10PrincipalCombobox } from './Cie10PrincipalCombobox'
 import {
   EvolutionRipsPayloadError,
@@ -325,17 +330,37 @@ export function EvolutionRipsPanel({
     if (!key) return armarOpcionesPago({ pagos })
 
     const numeric = toDexiePrimaryKey(patientId)
-    const [porTexto, porNumero, facturas] = await Promise.all([
+    const [porTexto, porNumero, facturas, alanubeFacturas] = await Promise.all([
       db.clinicalRecords.where('patientId').equals(key).toArray(),
       typeof numeric === 'number'
         ? db.clinicalRecords.where('patientId').equals(numeric).toArray()
         : Promise.resolve([]),
       listPatientElectronicInvoices(key).catch(() => []),
+      getPatientByRouteId(String(patientId ?? key))
+        .then((patient) =>
+          patient
+            ? listarFacturasAlanubeDePacientes([patient])
+            : listarFacturasAlanubeParaRips([key, String(patientId ?? '')]),
+        )
+        .catch(() => []),
     ])
     for (const record of [...porTexto, ...porNumero]) {
       pagos.push(...(record.paymentControl ?? []), ...(record.orthodonticsPaymentControl ?? []))
     }
-    return armarOpcionesPago({ pagos, facturas })
+    return armarOpcionesPago({
+      pagos,
+      facturas: [
+        ...facturas,
+        ...alanubeFacturas.map((factura) => ({
+          id: factura.id,
+          invoiceNumber: factura.invoiceNumber,
+          issueDate: factura.issueDate,
+          netPayable: factura.netPayable,
+          items: factura.items,
+          status: factura.status,
+        })),
+      ],
+    })
   }, [patientId, pagosKey])
 
   const visibles = useMemo(() => {
@@ -804,6 +829,20 @@ export function EvolutionRipsPanel({
           ).catch(() => [])
           const match = facturas.find((item) => String(item.id) === facturaId)
           cufe = String(match?.cufe ?? '').trim()
+        }
+        if (!cufe && patientId) {
+          const patient = await getPatientByRouteId(String(patientId)).catch(() => null)
+          const alanube = patient
+            ? await listarFacturasAlanubeDePacientes([patient]).catch(() => [])
+            : await listarFacturasAlanubeParaRips([
+                String(toPatientForeignKey(patientId)),
+                String(patientId),
+                ...patientIdentityKeys({ id: patientId }),
+              ]).catch(() => [])
+          cufe = cufeDesdeFacturasAlanube(alanube, {
+            facturaId,
+            numFactura: rips.numFactura || null,
+          })
         }
         if (!cufe) {
           reportarFalloEnvio(

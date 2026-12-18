@@ -36,6 +36,7 @@ import { saveTemporaryRips } from '@/services/ripsTemporalService'
 import { getCurrentClinicId } from '@/services/clinicalSyncState'
 import { idsNotaDeFuentes } from '@/utils/ripsCuvNota'
 import { getBillingModalitySettings } from '@/services/billingModalityService'
+import { listarFacturasAlanubeDePacientes } from '@/services/alanubeRipsBridge'
 import {
   isNoObligadoFev,
   normalizePerfilFiscal,
@@ -103,6 +104,25 @@ export function RipsExportForm({
     )
     return rows.flat()
   }, [sourceKey])
+  const [alanubeInvoices, setAlanubeInvoices] = useState<
+    Awaited<ReturnType<typeof listarFacturasAlanubeDePacientes>>
+  >([])
+  useEffect(() => {
+    const patients = sources.map(({ patient }) => patient)
+    let cancelled = false
+    void listarFacturasAlanubeDePacientes(patients).then((rows) => {
+      if (!cancelled) setAlanubeInvoices(rows)
+    })
+    return () => {
+      cancelled = true
+    }
+    // sources cambia de identidad en cada render; sourceKey cubre el paquete.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [sourceKey])
+  const invoicesFev = useMemo(
+    () => [...(invoices ?? []), ...alanubeInvoices],
+    [invoices, alanubeInvoices],
+  )
 
   const organizationId = String(userProfileToOrganizationId(professional) ?? '').trim()
   const dentalServices = useLiveQuery(
@@ -160,7 +180,10 @@ export function RipsExportForm({
     rips: result.rips,
   })
   const atenciones = sources.map(({ record }) => record)
-  const facturasPaquete = facturasDelPaquete(atenciones, invoices ?? [])
+  const facturasPaquete = [
+    ...facturasDelPaquete(atenciones, invoices ?? []),
+    ...alanubeInvoices,
+  ]
   const cufePaquete = cufeDeAtenciones(atenciones, facturasPaquete)
   const clasificacion = clasificarRadicacionRips({
     vinculaciones: vinculosDeAtenciones(atenciones),
@@ -231,9 +254,9 @@ export function RipsExportForm({
     if (invoiceTouchedRef.current) return
     if (sources.length === 0) return
     if (invoices === undefined) return
-    const suggested = pickInvoiceNumberForRips(sources, invoices)
+    const suggested = pickInvoiceNumberForRips(sources, invoicesFev)
     if (!suggested) return
-    const matched = invoices.find((invoice) => invoice.invoiceNumber?.trim() === suggested)
+    const matched = (invoices ?? []).find((invoice) => invoice.invoiceNumber?.trim() === suggested)
     const fromInvoice = matched ? buildRipsMetadataFromInvoice(matched, professional) : null
     setMetadata((prev) => {
       const next = {
@@ -270,7 +293,7 @@ export function RipsExportForm({
       }
       return next
     })
-  }, [invoices, sources, sourceKey, noObligado, perfilFiscal, professional])
+  }, [invoices, invoicesFev, sources, sourceKey, noObligado, perfilFiscal, professional])
 
   const handleExport = async () => {
     if (!canExport || radicando) return

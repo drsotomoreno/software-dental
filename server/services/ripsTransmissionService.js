@@ -9,6 +9,7 @@ import { prepararRipsParaSalida } from '../../shared/ripsEstructura.js'
 import { submitRipsToMinsalud } from './minsaludRipsClient.js'
 import { MuvInfrastructureError, SisproMuvService, canalDeEnvio } from './sisproMuvService.js'
 import { actualizarAtencionRips, registrarRipsLog } from './ripsLogRepository.js'
+import { hidratarSobreFevDesdeAlanube } from './alanubeFevRipsBridge.js'
 
 const XML_OMIT_CHARS = 32_000
 
@@ -166,6 +167,14 @@ async function guardarLog(entry, registrar) {
  * @param {{ service?: { enviar: Function }, registrar?: Function, actualizarAtencion?: Function }} [deps]
  */
 export async function transmitirRips(envelope, context = {}, deps = {}) {
+  const hidratar = deps.hidratarFev ?? hidratarSobreFevDesdeAlanube
+  try {
+    envelope = await hidratar(envelope, context.user ?? {}, deps)
+  } catch (error) {
+    console.warn('[rips] hidratación FEV Alanube omitida', {
+      message: error instanceof Error ? error.message.slice(0, 200) : String(error),
+    })
+  }
   // Capa de salida: RVG01 + numNota legado + contrato sin factura cuando aplica.
   const canalPrevisto = canalDeEnvio(envelope)
   const esSandbox = config.minsalud.sandbox && deps.service == null
