@@ -39,6 +39,9 @@ export type AlanubeFactura = {
   total: number
   xml_url?: string | null
   pdf_url?: string | null
+  zip_url?: string | null
+  attached_document_url?: string | null
+  zip_expired?: boolean
   error_mensaje?: string | null
   created_at?: string
 }
@@ -146,6 +149,9 @@ export async function sincronizarAlanubeFactura(id: string) {
 export {
   alanubeEstadoLabel,
   alanubeEstadoPanelClass,
+  alanubePackageUrl,
   hasAlanubeDownloadUrl,
   isAlanubeAcceptedEstado,
+  isAlanubeSignedUrlExpired,
+  needsAlanubePackageRefresh,
 } from './alanubeEstadoUi.js'

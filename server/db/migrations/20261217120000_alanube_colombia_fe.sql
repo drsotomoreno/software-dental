@@ -177,6 +177,8 @@ ALTER TABLE facturas_electronicas ADD COLUMN IF NOT EXISTS total_iva NUMERIC(14,
 ALTER TABLE facturas_electronicas ADD COLUMN IF NOT EXISTS total NUMERIC(14, 2);
 ALTER TABLE facturas_electronicas ADD COLUMN IF NOT EXISTS xml_url TEXT;
 ALTER TABLE facturas_electronicas ADD COLUMN IF NOT EXISTS pdf_url TEXT;
+ALTER TABLE facturas_electronicas ADD COLUMN IF NOT EXISTS zip_url TEXT;
+ALTER TABLE facturas_electronicas ADD COLUMN IF NOT EXISTS attached_document_url TEXT;
 ALTER TABLE facturas_electronicas ADD COLUMN IF NOT EXISTS rips_cuv VARCHAR(100);
 ALTER TABLE facturas_electronicas ADD COLUMN IF NOT EXISTS payload_enviado JSONB;
 ALTER TABLE facturas_electronicas ADD COLUMN IF NOT EXISTS respuesta_alanube JSONB;

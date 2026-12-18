@@ -46,3 +46,56 @@ export function alanubeEstadoPanelClass(estado) {
 export function hasAlanubeDownloadUrl(url) {
   return Boolean(String(url || '').trim())
 }
+
+function decodeJwtExpMs(token) {
+  const parts = String(token || '').split('.')
+  if (parts.length < 2) return null
+  try {
+    const padded = parts[1].replace(/-/g, '+').replace(/_/g, '/')
+    const json =
+      typeof atob === 'function'
+        ? atob(padded)
+        : Buffer.from(parts[1], 'base64url').toString('utf8')
+    const payload = JSON.parse(json)
+    return payload?.exp ? Number(payload.exp) * 1000 : null
+  } catch {
+    return null
+  }
+}
+
+/** ZIP firmado COL: vigencia ~60 minutos. */
+export function isAlanubeSignedUrlExpired(url, now = Date.now()) {
+  const raw = String(url || '').trim()
+  if (!raw) return true
+  try {
+    const parsed = new URL(raw)
+    const token = parsed.searchParams.get('token')
+    const expMs = token ? decodeJwtExpMs(token) : null
+    if (expMs) return expMs <= now
+    const expires = Number(parsed.searchParams.get('Expires'))
+    if (Number.isFinite(expires) && expires > 0) {
+      const ms = expires < 1e12 ? expires * 1000 : expires
+      return ms <= now
+    }
+  } catch {
+    return false
+  }
+  return false
+}
+
+export function alanubePackageUrl(factura) {
+  const zip = String(factura?.zip_url || '').trim()
+  if (zip && !isAlanubeSignedUrlExpired(zip) && factura?.zip_expired !== true) return zip
+  const pdf = String(factura?.pdf_url || '').trim()
+  if (pdf && !isAlanubeSignedUrlExpired(pdf)) return pdf
+  return ''
+}
+
+export function needsAlanubePackageRefresh(factura) {
+  if (!factura) return false
+  const estado = String(factura.estado || '').toUpperCase()
+  if (estado === 'REJECTED' || estado === 'FAILED') return false
+  const zip = String(factura.zip_url || '').trim()
+  if (!zip) return isAlanubeAcceptedEstado(estado) || estado === 'WAITING_RESPONSE' || estado === 'PROCESSING'
+  return Boolean(factura.zip_expired) || isAlanubeSignedUrlExpired(zip)
+}

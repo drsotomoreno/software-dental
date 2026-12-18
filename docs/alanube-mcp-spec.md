@@ -27,6 +27,9 @@ Variables locales (ver `.env.example`):
 - `ALANUBE_BASE_URL=https://sandbox-api.alegra.com/e-provider/col/v1`
 - `ALANUBE_RESELLER_TOKEN=`
 - `ALANUBE_WEBHOOK_SECRET=`
+- `ALANUBE_WEBHOOK_HEADER_NAME=x-api-key` (Colombia: header fijo; no hay firma criptográfica)
+- `ALANUBE_WEBHOOK_HEADER_VALUE=` (si vacío, usa `ALANUBE_WEBHOOK_SECRET`)
+- `ALANUBE_WEBHOOK_URL=` (default producción: `https://www.mihistoriadental.com/api/alanube/webhook`)
 
 ## MCP (capa agente)
 
@@ -130,6 +133,8 @@ Cuerpo de error típico: arreglo `[{ "code", "message" }]`.
 - `totalAmounts` — campos: `grossTotal`, `taxableTotal`, `taxTotal`, `discountTotal`, `chargeTotal`, `advanceTotal`, `payableTotal`
 
 `GET /invoices/{id}` responde anidado: `{ invoice: {...}, files: {...} }`. El id también puede ir embebido en la URL S3 de `files.xml`.
+
+`files` COL: `xml`, `attachedDocument`, `zip` (enlace firmado, vigencia 60 min; contiene AttachedDocument + PDF). En rechazos suele llegar solo `xml`. `zip` puede venir `null` y se refresca con otro `GET /invoices/{id}`. Conservar `xml_url` persistido. `WAITING_RESPONSE` es intermedio: reconciliar con GET (el servicio Alanube también reconsulta a la DIAN). No reenviar el mismo consecutivo mientras siga en espera.
 
 Opcionales frecuentes: `note[]`, `healthSectorGeneral` (sector salud), `invoicePeriod`, referencias, `Idempotency-Key`.
 
@@ -235,7 +240,7 @@ Estructura típica:
 }
 ```
 
-Alanube hace `POST` a la `url` con los `headers` configurados (usar `ALANUBE_WEBHOOK_SECRET` para autenticar el callback).
+Alanube hace `POST` a la `url` con los `headers` configurados. En Colombia no hay firma criptográfica: el receptor valida el header fijo (`ALANUBE_WEBHOOK_HEADER_NAME`, default `x-api-key`) contra `ALANUBE_WEBHOOK_HEADER_VALUE` o `ALANUBE_WEBHOOK_SECRET`. Endpoint local: `POST /api/alanube/webhook`.
 
 ### Eventos relevantes COL
 

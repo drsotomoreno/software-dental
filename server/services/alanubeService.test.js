@@ -10,12 +10,17 @@ import {
   assertAndNextConsecutivo,
   buildAlanubeCustomer,
   buildAlanubeResolution,
+  extractAlanubeDocumentFiles,
   extractAlanubeInvoiceId,
   interpretAlanubeInvoiceError,
+  isAlanubeSignedUrlExpired,
+  mapCompanyPayloadFromConfig,
   mapOdontologyItemsToAlanube,
   mapRemoteInvoiceState,
   normalizeAlanubeBaseUrl,
   shouldApplyWebhookUpdate,
+  shouldHydrateAlanubeInvoice,
+  verifyWebhookSecret,
 } from './alanubeService.js'
 
 const DIR = dirname(fileURLToPath(import.meta.url))
@@ -133,8 +138,9 @@ test('mapRemoteInvoiceState: SENT+ACCEPTED y WAITING_RESPONSE', () => {
   })
   assert.equal(
     mapRemoteInvoiceState({ status: 'WAITING_RESPONSE' }).estado,
-    'PROCESSING',
+    'WAITING_RESPONSE',
   )
+  assert.equal(shouldHydrateAlanubeInvoice({ status: 'WAITING_RESPONSE', files: { zip: null } }), true)
 })
 
 test('webhook idempotente: no reaplica mismo veredicto', () => {
@@ -191,5 +197,81 @@ test('migración SQL define tablas, UNIQUE y checks', async () => {
   assert.match(sql, /idx_facturas_electronicas_paciente_id/)
   assert.match(sql, /idx_facturas_electronicas_estado/)
   assert.match(sql, /company_status IN \('PENDING', 'ACTIVE', 'SUSPENDED'\)/)
+  assert.match(sql, /zip_url/)
+  assert.match(sql, /attached_document_url/)
   assert.doesNotMatch(sql, /REFERENCES historias_clinicas/)
+})
+
+function fakeAlanubeJwt(expUnix) {
+  const header = Buffer.from(JSON.stringify({ alg: 'none', typ: 'JWT' })).toString('base64url')
+  const payload = Buffer.from(JSON.stringify({ exp: expUnix })).toString('base64url')
+  return `${header}.${payload}.sig`
+}
+
+test('extractAlanubeDocumentFiles: zip/xml/attachedDocument y rechazo solo xml', () => {
+  const accepted = extractAlanubeDocumentFiles({
+    invoice: { id: '01ABC' },
+    files: {
+      xml: 'https://example.com/fv.xml',
+      attachedDocument: 'https://example.com/ad.xml',
+      zip: 'https://api.alegra.com/e-provider/col/v1/files/download?token=abc',
+    },
+  })
+  assert.equal(accepted.xml, 'https://example.com/fv.xml')
+  assert.equal(accepted.attachedDocument, 'https://example.com/ad.xml')
+  assert.match(accepted.zip, /files\/download/)
+
+  const rejected = extractAlanubeDocumentFiles({
+    files: { xml: 'https://example.com/rejected.xml', zip: null },
+  })
+  assert.equal(rejected.xml, 'https://example.com/rejected.xml')
+  assert.equal(rejected.zip, null)
+  assert.equal(rejected.pdf, null)
+})
+
+test('isAlanubeSignedUrlExpired usa exp del token ZIP (60 min)', () => {
+  const fresh = `https://api.alegra.com/e-provider/col/v1/files/download?token=${fakeAlanubeJwt(Math.floor(Date.now() / 1000) + 3600)}`
+  const stale = `https://api.alegra.com/e-provider/col/v1/files/download?token=${fakeAlanubeJwt(Math.floor(Date.now() / 1000) - 10)}`
+  assert.equal(isAlanubeSignedUrlExpired(fresh), false)
+  assert.equal(isAlanubeSignedUrlExpired(stale), true)
+  assert.equal(isAlanubeSignedUrlExpired(null), true)
+})
+
+test('webhook COL valida header fijo x-api-key', () => {
+  const prevName = process.env.ALANUBE_WEBHOOK_HEADER_NAME
+  const prevSecret = process.env.ALANUBE_WEBHOOK_SECRET
+  const prevValue = process.env.ALANUBE_WEBHOOK_HEADER_VALUE
+  process.env.ALANUBE_WEBHOOK_HEADER_NAME = 'x-api-key'
+  process.env.ALANUBE_WEBHOOK_SECRET = 'ticket-5739-secret'
+  process.env.ALANUBE_WEBHOOK_HEADER_VALUE = ''
+  assert.equal(verifyWebhookSecret({ headers: { 'x-api-key': 'ticket-5739-secret' } }), true)
+  assert.equal(verifyWebhookSecret({ headers: { 'x-api-key': 'otro' } }), false)
+  assert.equal(verifyWebhookSecret({ headers: {} }), false)
+  if (prevName == null) delete process.env.ALANUBE_WEBHOOK_HEADER_NAME
+  else process.env.ALANUBE_WEBHOOK_HEADER_NAME = prevName
+  if (prevSecret == null) delete process.env.ALANUBE_WEBHOOK_SECRET
+  else process.env.ALANUBE_WEBHOOK_SECRET = prevSecret
+  if (prevValue == null) delete process.env.ALANUBE_WEBHOOK_HEADER_VALUE
+  else process.env.ALANUBE_WEBHOOK_HEADER_VALUE = prevValue
+})
+
+test('companies payload incluye webhooks COL con header fijo', () => {
+  const prevUrl = process.env.ALANUBE_WEBHOOK_URL
+  const prevSecret = process.env.ALANUBE_WEBHOOK_SECRET
+  process.env.ALANUBE_WEBHOOK_URL = 'https://www.mihistoriadental.com/api/alanube/webhook'
+  process.env.ALANUBE_WEBHOOK_SECRET = 'ticket-5739-secret'
+  const payload = mapCompanyPayloadFromConfig({
+    nit: '900559088',
+    dv: '2',
+    razon_social: 'Clinica Demo SAS',
+    tipo_persona: 'JURIDICA',
+    regimen_tributario: 'ORDINARIO',
+  })
+  assert.equal(payload.webhooks.invoices.emissionFinished.url, 'https://www.mihistoriadental.com/api/alanube/webhook')
+  assert.equal(payload.webhooks.creditNotes.emissionFinished.headers['x-api-key'], 'ticket-5739-secret')
+  assert.equal(payload.webhooks.general.governmentStatusChanged.status, 'active')
+  if (prevUrl == null) delete process.env.ALANUBE_WEBHOOK_URL
+  else process.env.ALANUBE_WEBHOOK_URL = prevUrl
+  if (prevSecret == null) delete process.env.ALANUBE_WEBHOOK_SECRET
+  else process.env.ALANUBE_WEBHOOK_SECRET = prevSecret
 })

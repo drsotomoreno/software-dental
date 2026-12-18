@@ -3,9 +3,17 @@ import { describe, it } from 'node:test'
 import {
   alanubeEstadoLabel,
   alanubeEstadoPanelClass,
+  alanubePackageUrl,
   hasAlanubeDownloadUrl,
   isAlanubeAcceptedEstado,
+  needsAlanubePackageRefresh,
 } from './alanubeEstadoUi.js'
+
+function fakeJwt(expUnix) {
+  const header = Buffer.from(JSON.stringify({ alg: 'none', typ: 'JWT' })).toString('base64url')
+  const payload = Buffer.from(JSON.stringify({ exp: expUnix })).toString('base64url')
+  return `${header}.${payload}.sig`
+}
 
 describe('alanube estado UI helpers', () => {
   it('trata ACCEPTED_WITH_OBSERVATIONS como aceptada informativa', () => {
@@ -29,5 +37,18 @@ describe('alanube estado UI helpers', () => {
     assert.equal(hasAlanubeDownloadUrl(''), false)
     assert.equal(hasAlanubeDownloadUrl('   '), false)
     assert.equal(hasAlanubeDownloadUrl('https://example.com/f.pdf'), true)
+  })
+
+  it('prioriza ZIP vigente y pide refresco si zip es nulo o expiró', () => {
+    const zip = `https://api.alegra.com/e-provider/col/v1/files/download?token=${fakeJwt(Math.floor(Date.now() / 1000) + 1800)}`
+    assert.equal(
+      alanubePackageUrl({ zip_url: zip, pdf_url: 'https://example.com/old.pdf' }),
+      zip,
+    )
+    assert.equal(needsAlanubePackageRefresh({ estado: 'ACCEPTED', zip_url: zip }), false)
+    assert.equal(needsAlanubePackageRefresh({ estado: 'ACCEPTED_WITH_OBSERVATIONS', zip_url: null }), true)
+    const stale = `https://api.alegra.com/e-provider/col/v1/files/download?token=${fakeJwt(Math.floor(Date.now() / 1000) - 5)}`
+    assert.equal(alanubePackageUrl({ zip_url: stale, pdf_url: null }), '')
+    assert.equal(needsAlanubePackageRefresh({ estado: 'ACCEPTED', zip_url: stale }), true)
   })
 })

@@ -2,10 +2,12 @@ import { useEffect, useMemo, useState } from 'react'
 import {
   alanubeEstadoLabel,
   alanubeEstadoPanelClass,
+  alanubePackageUrl,
   emitirAlanubeFactura,
   fetchAlanubeAdquiriente,
   hasAlanubeDownloadUrl,
   isAlanubeAcceptedEstado,
+  needsAlanubePackageRefresh,
   sincronizarAlanubeFactura,
   type AlanubeFactura,
   type AlanubeInvoiceItem,
@@ -284,14 +286,19 @@ export function ModalEmitirFacturaElectronica({
               {factura.cufe ? ` · CUFE ${factura.cufe}` : ''}
             </p>
             <div className="mt-2 flex flex-wrap gap-2">
-              {hasAlanubeDownloadUrl(factura.pdf_url) ? (
-                <a className="btn-secondary text-xs" href={String(factura.pdf_url)} target="_blank" rel="noreferrer">
-                  Descargar PDF
+              {hasAlanubeDownloadUrl(alanubePackageUrl(factura)) ? (
+                <a
+                  className="btn-secondary text-xs"
+                  href={alanubePackageUrl(factura)}
+                  target="_blank"
+                  rel="noreferrer"
+                >
+                  {hasAlanubeDownloadUrl(factura.zip_url) ? 'Descargar paquete (ZIP)' : 'Descargar PDF'}
                 </a>
               ) : (
                 <span
                   className="inline-flex cursor-not-allowed items-center rounded-md border border-slate-200 bg-slate-50 px-2.5 py-1 text-xs text-slate-400"
-                  title="PDF aún no disponible en Alanube"
+                  title="El ZIP con PDF aún no está disponible o expiró; sincronice para refrescar el enlace"
                   aria-disabled="true"
                 >
                   PDF no disponible
@@ -302,10 +309,26 @@ export function ModalEmitirFacturaElectronica({
                   Descargar XML
                 </a>
               ) : null}
+              {hasAlanubeDownloadUrl(factura.attached_document_url) ? (
+                <a
+                  className="btn-secondary text-xs"
+                  href={String(factura.attached_document_url)}
+                  target="_blank"
+                  rel="noreferrer"
+                >
+                  AttachedDocument
+                </a>
+              ) : null}
               <button type="button" className="btn-secondary text-xs" disabled={busy} onClick={sync}>
-                Sincronizar estado
+                {needsAlanubePackageRefresh(factura) ? 'Sincronizar / actualizar paquete' : 'Sincronizar estado'}
               </button>
             </div>
+            {needsAlanubePackageRefresh(factura) ? (
+              <p className="mt-2 text-xs opacity-80">
+                El enlace del paquete ZIP (incluye el PDF) dura 60 minutos o aún no llegó. Sincronice para
+                consultar de nuevo GET /invoices y obtener un enlace vigente.
+              </p>
+            ) : null}
             {isAlanubeAcceptedEstado(factura.estado) && factura.cufe ? (
               <p className="mt-2 break-all font-mono text-xs opacity-80">CUFE completo: {factura.cufe}</p>
             ) : null}

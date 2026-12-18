@@ -2,7 +2,7 @@
  * Alanube Colombia — API Reseller / Partner (e-provider COL v1).
  * No altera recibos de caja internos, RIPS/MUV ni WhatsApp.
  */
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID, timingSafeEqual } from 'node:crypto'
 import { readFile } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -37,7 +37,53 @@ export function getAlanubeConfigFromEnv() {
     env: String(process.env.ALANUBE_ENV || 'sandbox').trim() || 'sandbox',
     baseUrl: normalizeAlanubeBaseUrl(process.env.ALANUBE_BASE_URL || DEFAULT_SANDBOX_BASE),
     token: String(process.env.ALANUBE_RESELLER_TOKEN || '').trim(),
-    webhookSecret: String(process.env.ALANUBE_WEBHOOK_SECRET || '').trim(),
+    ...getAlanubeWebhookAuthConfig(),
+  }
+}
+
+/** Colombia: Alanube no firma el webhook; se valida un header fijo configurado en la compañía. */
+export function getAlanubeWebhookAuthConfig() {
+  const headerName =
+    String(process.env.ALANUBE_WEBHOOK_HEADER_NAME || 'x-api-key').trim().toLowerCase() || 'x-api-key'
+  const headerValue = String(
+    process.env.ALANUBE_WEBHOOK_HEADER_VALUE || process.env.ALANUBE_WEBHOOK_SECRET || '',
+  ).trim()
+  return {
+    webhookHeaderName: headerName,
+    webhookSecret: headerValue,
+    webhookHeaderValue: headerValue,
+  }
+}
+
+export function resolveAlanubeWebhookUrl() {
+  const explicit = String(process.env.ALANUBE_WEBHOOK_URL || '').trim()
+  if (explicit) return explicit.replace(/\/+$/, '')
+  const base = String(process.env.APP_PUBLIC_URL || '').trim()
+  if (base) return `${base.replace(/\/+$/, '')}/api/alanube/webhook`
+  const env = String(process.env.ALANUBE_ENV || '').trim().toLowerCase()
+  const nodeEnv = String(process.env.NODE_ENV || '').trim().toLowerCase()
+  if (nodeEnv === 'production' || env === 'production' || env === 'prod') {
+    return 'https://www.mihistoriadental.com/api/alanube/webhook'
+  }
+  return ''
+}
+
+/**
+ * Webhooks COL por compañía (POST/PATCH /companies). Header fijo, sin firma criptográfica.
+ */
+export function buildAlanubeCompanyWebhooks() {
+  const url = resolveAlanubeWebhookUrl()
+  if (!url || !/^https?:\/\//i.test(url) || /localhost|127\.0\.0\.1/i.test(url)) return undefined
+  const { webhookHeaderName, webhookHeaderValue } = getAlanubeWebhookAuthConfig()
+  const hook = {
+    url,
+    status: 'active',
+    ...(webhookHeaderValue ? { headers: { [webhookHeaderName]: webhookHeaderValue } } : {}),
+  }
+  return {
+    general: { governmentStatusChanged: { ...hook } },
+    invoices: { emissionFinished: { ...hook } },
+    creditNotes: { emissionFinished: { ...hook } },
   }
 }
 
@@ -294,12 +340,101 @@ export function extractAlanubeInvoiceId(body) {
   return fromUrl?.[1] || null
 }
 
+export function unwrapAlanubeInvoice(body) {
+  if (!body || typeof body !== 'object') return {}
+  if (body.invoice && typeof body.invoice === 'object') return body.invoice
+  return body
+}
+
+function pickFilesObject(body) {
+  if (!body || typeof body !== 'object') return {}
+  const nested = body.invoice && typeof body.invoice === 'object' ? body.invoice.files : null
+  const top = body.files && typeof body.files === 'object' ? body.files : null
+  return { ...(nested || {}), ...(top || {}) }
+}
+
+function firstNonEmptyUrl(...candidates) {
+  for (const value of candidates) {
+    const text = String(value || '').trim()
+    if (text) return text
+  }
+  return null
+}
+
+/**
+ * Archivos COL: xml, attachedDocument y zip firmado (60 min).
+ * En rechazos suele llegar solo xml; zip puede ser null y se refresca con GET /invoices/{id}.
+ */
 export function extractAlanubeDocumentFiles(body) {
-  if (!body || typeof body !== 'object') return { xml: null, pdf: null }
-  const files = body.files && typeof body.files === 'object' ? body.files : {}
+  if (!body || typeof body !== 'object') {
+    return { xml: null, pdf: null, zip: null, attachedDocument: null }
+  }
+  const files = pickFilesObject(body)
+  const zipRaw = Object.prototype.hasOwnProperty.call(files, 'zip') ? files.zip : body.zip
   return {
-    xml: files.xml || body.xmlUrl || body.xml || null,
-    pdf: files.pdf || body.pdfUrl || body.pdf || null,
+    xml: firstNonEmptyUrl(files.xml, body.xmlUrl, body.xml, body.invoice?.xmlUrl),
+    pdf: firstNonEmptyUrl(files.pdf, body.pdfUrl, body.pdf, body.invoice?.pdfUrl),
+    zip: zipRaw == null ? null : firstNonEmptyUrl(zipRaw),
+    attachedDocument: firstNonEmptyUrl(
+      files.attachedDocument,
+      files.attached_document,
+      body.attachedDocument,
+    ),
+  }
+}
+
+/** El ZIP de Alanube COL es un enlace firmado de ~60 minutos. */
+export function isAlanubeSignedUrlExpired(url, now = Date.now()) {
+  const raw = String(url || '').trim()
+  if (!raw) return true
+  try {
+    const parsed = new URL(raw)
+    const token = parsed.searchParams.get('token')
+    if (token && token.split('.').length >= 2) {
+      const payloadJson = Buffer.from(token.split('.')[1], 'base64url').toString('utf8')
+      const payload = JSON.parse(payloadJson)
+      if (payload?.exp) return Number(payload.exp) * 1000 <= now
+    }
+    const amzDate = parsed.searchParams.get('X-Amz-Date')
+    const amzExpires = Number(parsed.searchParams.get('X-Amz-Expires'))
+    if (amzDate && Number.isFinite(amzExpires) && amzExpires > 0) {
+      const stamped = Date.parse(
+        `${amzDate.slice(0, 4)}-${amzDate.slice(4, 6)}-${amzDate.slice(6, 8)}T${amzDate.slice(9, 11)}:${amzDate.slice(11, 13)}:${amzDate.slice(13, 15)}Z`,
+      )
+      if (!Number.isNaN(stamped)) return stamped + amzExpires * 1000 <= now
+    }
+    const expires = Number(parsed.searchParams.get('Expires'))
+    if (Number.isFinite(expires) && expires > 0) {
+      const ms = expires < 1e12 ? expires * 1000 : expires
+      return ms <= now
+    }
+  } catch {
+    return false
+  }
+  return false
+}
+
+export function shouldHydrateAlanubeInvoice(body) {
+  const doc = unwrapAlanubeInvoice(body)
+  const status = String(doc.status || body?.status || '').toUpperCase()
+  const files = extractAlanubeDocumentFiles(body)
+  if (status === 'WAITING_RESPONSE' || status === 'REGISTERED') return true
+  if (!files.zip) return true
+  if (isAlanubeSignedUrlExpired(files.zip)) return true
+  return false
+}
+
+export function mergeAlanubeInvoiceBodies(primary, hydrated) {
+  const base = primary && typeof primary === 'object' ? primary : {}
+  const extra = hydrated && typeof hydrated === 'object' ? hydrated : {}
+  return {
+    ...base,
+    ...extra,
+    invoice: extra.invoice || base.invoice,
+    files: {
+      ...pickFilesObject(base),
+      ...pickFilesObject(extra),
+    },
   }
 }
 
@@ -352,12 +487,13 @@ export function mapRemoteInvoiceState(remote = {}) {
 
   let estado = 'PROCESSING'
   if (status === 'FAILED') estado = 'FAILED'
-  else if (status === 'WAITING_RESPONSE' || status === 'REGISTERED') estado = 'PROCESSING'
-  else if (status === 'SENT') {
+  else if (status === 'WAITING_RESPONSE') estado = 'WAITING_RESPONSE'
+  else if (status === 'REGISTERED') estado = 'PROCESSING'
+  else if (status === 'SENT' || legal) {
     if (legal === 'REJECTED') estado = 'REJECTED'
     else if (legal === 'ACCEPTED_WITH_OBSERVATIONS') estado = 'ACCEPTED_WITH_OBSERVATIONS'
     else if (legal === 'ACCEPTED') estado = 'ACCEPTED'
-    else estado = 'PROCESSING'
+    else if (status === 'SENT') estado = 'PROCESSING'
   }
 
   return { estado, estado_dian: legal }
@@ -421,7 +557,7 @@ export function mapCompanyPayloadFromConfig(configData) {
       : configData.economicActivities
         ? [String(configData.economicActivities)]
         : ['8621'],
-    webhooks: configData.webhooks || undefined,
+    webhooks: configData.webhooks || buildAlanubeCompanyWebhooks() || undefined,
   }
   // Solo en alta: associated. No forzar type al actualizar una main existente.
   if (configData.type) payload.type = configData.type
@@ -566,6 +702,9 @@ function rowFactura(row) {
     total: Number(row.total) || 0,
     xml_url: row.xml_url,
     pdf_url: row.pdf_url,
+    zip_url: row.zip_url || null,
+    attached_document_url: row.attached_document_url || null,
+    zip_expired: isAlanubeSignedUrlExpired(row.zip_url),
     rips_cuv: row.rips_cuv,
     payload_enviado: row.payload_enviado,
     respuesta_alanube: row.respuesta_alanube,
@@ -667,7 +806,7 @@ export async function guardarConfiguracionYRegistrarEmpresa(clinicaId, configDat
         String(configData.razon_social || '').trim(),
         tipo,
         regimen,
-        String(configData.responsabilidad_fiscal || companyPayload.regimeCode || '').trim(),
+        String(configData.responsabilidad_fiscal || payload.regimeCode || '').trim(),
         String(configData.prefijo_fe || '').trim().toUpperCase(),
         String(configData.resolucion_numero || '').trim(),
         configData.rango_desde == null || configData.rango_desde === '' ? null : Number(configData.rango_desde),
@@ -965,46 +1104,44 @@ export async function emitirFacturaElectronica({
 
       let remoteBody = remote.body
       let alanubeInvoiceId = extractAlanubeInvoiceId(remoteBody)
-      // Si Sandbox solo devolvió files/xml, hidratar con GET /invoices/:id
-      if (alanubeInvoiceId && (!remoteBody?.status || !remoteBody?.cufe)) {
+      // WAITING_RESPONSE, files.zip nulo/expirado o id solo en XML: hidratar con GET /invoices/:id
+      if (alanubeInvoiceId && (shouldHydrateAlanubeInvoice(remoteBody) || !unwrapAlanubeInvoice(remoteBody).cufe)) {
         const hydrated = await alanubeFetch(
           `/invoices/${encodeURIComponent(alanubeInvoiceId)}`,
         )
         if (hydrated.ok && hydrated.body) {
-          remoteBody = {
-            ...(typeof remoteBody === 'object' && remoteBody ? remoteBody : {}),
-            ...hydrated.body,
-            files: {
-              ...(remoteBody?.files || {}),
-              ...(hydrated.body.files || {}),
-            },
-          }
+          remoteBody = mergeAlanubeInvoiceBodies(remoteBody, hydrated.body)
           alanubeInvoiceId = extractAlanubeInvoiceId(remoteBody) || alanubeInvoiceId
         }
       }
 
       const files = extractAlanubeDocumentFiles(remoteBody)
-      const mappedState = mapRemoteInvoiceState(remoteBody?.invoice || remoteBody || {})
+      const invoiceDoc = unwrapAlanubeInvoice(remoteBody)
+      const mappedState = mapRemoteInvoiceState(invoiceDoc)
       await client.query(
         `UPDATE facturas_electronicas
             SET alanube_invoice_id = $2::text,
                 cufe = $3::text,
                 estado = $4::text,
                 estado_dian = $5::text,
-                xml_url = $6::text,
-                pdf_url = $7::text,
-                respuesta_alanube = $8::jsonb,
+                xml_url = COALESCE($6::text, xml_url),
+                pdf_url = COALESCE($7::text, pdf_url),
+                zip_url = $8::text,
+                attached_document_url = COALESCE($9::text, attached_document_url),
+                respuesta_alanube = $10::jsonb,
                 error_mensaje = NULL,
                 updated_at = NOW()
           WHERE id::text = $1::text`,
         [
           facturaId,
           alanubeInvoiceId,
-          remoteBody?.cufe || remoteBody?.invoice?.cufe || null,
+          invoiceDoc.cufe || remoteBody?.cufe || null,
           mappedState.estado,
           mappedState.estado_dian,
           files.xml,
           files.pdf,
+          files.zip,
+          files.attachedDocument,
           JSON.stringify(remoteBody),
         ],
       )
@@ -1062,8 +1199,9 @@ async function syncExistingByNumber(client, { clinicaId, companyId, prefijo, num
     ? await alanubeFetch(`/invoices/${encodeURIComponent(match.id)}`)
     : { ok: false, body: respuesta }
   const body = remote.ok ? remote.body : match || respuesta
-  const mappedState = mapRemoteInvoiceState(body || {})
-  const files = body?.files || {}
+  const invoiceDoc = unwrapAlanubeInvoice(body)
+  const mappedState = mapRemoteInvoiceState(invoiceDoc)
+  const files = extractAlanubeDocumentFiles(body)
 
   await client.query(
     `UPDATE facturas_electronicas
@@ -1073,18 +1211,24 @@ async function syncExistingByNumber(client, { clinicaId, companyId, prefijo, num
             estado_dian = $5::text,
             xml_url = COALESCE($6::text, xml_url),
             pdf_url = COALESCE($7::text, pdf_url),
-            respuesta_alanube = $8::jsonb,
+            zip_url = COALESCE($8::text, zip_url),
+            attached_document_url = COALESCE($9::text, attached_document_url),
+            respuesta_alanube = $10::jsonb,
             error_mensaje = NULL,
             updated_at = NOW()
       WHERE id::text = $1::text`,
     [
       facturaId,
-      body?.id || null,
-      body?.cufe || null,
-      mappedState.estado === 'PROCESSING' ? 'ACCEPTED' : mappedState.estado,
+      invoiceDoc.id || body?.id || null,
+      invoiceDoc.cufe || body?.cufe || null,
+      mappedState.estado === 'PROCESSING' || mappedState.estado === 'WAITING_RESPONSE'
+        ? 'ACCEPTED'
+        : mappedState.estado,
       mappedState.estado_dian || 'ACCEPTED',
-      files.xml || body?.xmlUrl || null,
-      files.pdf || body?.pdfUrl || null,
+      files.xml,
+      files.pdf,
+      files.zip,
+      files.attachedDocument,
       JSON.stringify(body || { note: 'AEP6009 sync' }),
     ],
   )
@@ -1138,7 +1282,7 @@ export async function sincronizarFactura(clinicaId, facturaId) {
       })
     }
 
-    const doc = remote.body?.invoice || remote.body || {}
+    const doc = unwrapAlanubeInvoice(remote.body)
     const mappedState = mapRemoteInvoiceState(doc)
     const files = extractAlanubeDocumentFiles(remote.body)
     const govMsg = doc.governmentResponse?.message
@@ -1154,8 +1298,10 @@ export async function sincronizarFactura(clinicaId, facturaId) {
               estado_dian = $4::text,
               xml_url = COALESCE($5::text, xml_url),
               pdf_url = COALESCE($6::text, pdf_url),
-              respuesta_alanube = $7::jsonb,
-              error_mensaje = $8::text,
+              zip_url = $7::text,
+              attached_document_url = COALESCE($8::text, attached_document_url),
+              respuesta_alanube = $9::jsonb,
+              error_mensaje = $10::text,
               updated_at = NOW()
         WHERE id::text = $1::text`,
       [
@@ -1165,6 +1311,8 @@ export async function sincronizarFactura(clinicaId, facturaId) {
         mappedState.estado_dian,
         files.xml,
         files.pdf,
+        files.zip,
+        files.attachedDocument,
         JSON.stringify(remote.body),
         mappedState.estado === 'REJECTED' || mappedState.estado === 'FAILED'
           ? [govMsg, govErrors].filter(Boolean).join(' — ') || null
@@ -1255,34 +1403,91 @@ export async function emitirNotaCredito({ clinicaId, facturaId, motivo, items = 
   })
 }
 
+function unwrapAlanubeWebhookPayload(eventoPayload = {}) {
+  const root = eventoPayload && typeof eventoPayload === 'object' ? eventoPayload : {}
+  const data = root.data && typeof root.data === 'object' ? root.data : {}
+  return {
+    event: String(root.event || root.type || root.name || data.event || '').trim(),
+    invoice: root.invoice || data.invoice || null,
+    creditNote: root.creditNote || data.creditNote || null,
+    company: root.company || data.company || null,
+    root,
+  }
+}
+
 /**
- * Webhook público idempotente: invoices.emissionFinished / creditNotes.emissionFinished.
+ * Webhook público idempotente: invoices.emissionFinished / creditNotes.emissionFinished /
+ * general.governmentStatusChanged.
  */
 export async function procesarWebhook(eventoPayload = {}) {
   await ensureAlanubeSchema()
-  const invoice = eventoPayload.invoice || null
-  const creditNote = eventoPayload.creditNote || null
+  const unpacked = unwrapAlanubeWebhookPayload(eventoPayload)
+  const invoice = unpacked.invoice
+  const creditNote = unpacked.creditNote
 
   if (invoice) {
-    return applyDocumentWebhook('invoice', invoice)
+    return applyDocumentWebhook('invoice', invoice, eventoPayload)
   }
   if (creditNote) {
-    return applyDocumentWebhook('credit-note', creditNote)
+    return applyDocumentWebhook('credit-note', creditNote, eventoPayload)
+  }
+
+  const eventName = unpacked.event.toLowerCase()
+  if (
+    unpacked.company ||
+    eventName.includes('governmentstatuschanged') ||
+    eventName.includes('government_status')
+  ) {
+    return applyCompanyGovernmentWebhook(unpacked.company || unpacked.root)
   }
 
   // Algunos providers envían el documento en la raíz
-  if (eventoPayload.id && (eventoPayload.cufe || eventoPayload.type === 'invoice')) {
-    return applyDocumentWebhook('invoice', eventoPayload)
+  if (unpacked.root.id && (unpacked.root.cufe || unpacked.root.type === 'invoice')) {
+    return applyDocumentWebhook('invoice', unpacked.root, eventoPayload)
   }
 
   return { applied: false, reason: 'unknown_event' }
 }
 
-async function applyDocumentWebhook(kind, doc) {
+async function applyCompanyGovernmentWebhook(company) {
+  const companyId = String(company?.id || company?.companyId || '').trim()
+  if (!companyId) return { applied: false, reason: 'company_id_missing' }
+  const govRaw = company.governmentStatus
+  const gov = String(
+    (typeof govRaw === 'object' && govRaw ? govRaw.status || govRaw.code : govRaw) ||
+      company.status ||
+      '',
+  ).toUpperCase()
+  let companyStatus = null
+  if (gov === 'AUTHORIZED' || gov === 'ACTIVE' || gov === 'ACCEPTED') companyStatus = 'ACTIVE'
+  else if (gov === 'SUSPENDED' || gov === 'INACTIVE') companyStatus = 'SUSPENDED'
+
+  return withPgClientInteractive(async (client) => {
+    const { rows } = await client.query(
+      `SELECT clinica_id, company_status FROM clinica_alanube_config
+        WHERE alanube_company_id::text = $1::text LIMIT 1`,
+      [companyId],
+    )
+    const local = rows[0]
+    if (!local) return { applied: false, reason: 'company_not_found', companyId }
+    if (!companyStatus || String(local.company_status) === companyStatus) {
+      return { applied: false, reason: 'idempotent_skip', companyId, companyStatus: local.company_status }
+    }
+    await client.query(
+      `UPDATE clinica_alanube_config
+          SET company_status = $2::text, updated_at = NOW()
+        WHERE alanube_company_id::text = $1::text`,
+      [companyId, companyStatus],
+    )
+    return { applied: true, companyId, companyStatus }
+  })
+}
+
+async function applyDocumentWebhook(kind, doc, rawPayload) {
   const remoteId = String(doc.id || '').trim()
   const cufeOrCude = String(doc.cufe || doc.cude || '').trim() || null
   const mappedState = mapRemoteInvoiceState(doc)
-  const files = doc.files || {}
+  const files = extractAlanubeDocumentFiles({ ...doc, files: doc.files || rawPayload?.files })
 
   return withPgClientInteractive(async (client) => {
     let local = null
@@ -1310,7 +1515,11 @@ async function applyDocumentWebhook(kind, doc) {
       estado_dian: mappedState.estado_dian,
       cufe: kind === 'invoice' ? cufeOrCude : local.cufe,
     }
-    if (!shouldApplyWebhookUpdate(local, incoming)) {
+    const filesChanged =
+      (files.xml && files.xml !== local.xml_url) ||
+      (files.zip && files.zip !== local.zip_url) ||
+      (files.attachedDocument && files.attachedDocument !== local.attached_document_url)
+    if (!shouldApplyWebhookUpdate(local, incoming) && !filesChanged) {
       return { applied: false, reason: 'idempotent_skip', facturaId: local.id }
     }
 
@@ -1321,7 +1530,9 @@ async function applyDocumentWebhook(kind, doc) {
               estado_dian = $4::text,
               xml_url = COALESCE($5::text, xml_url),
               pdf_url = COALESCE($6::text, pdf_url),
-              respuesta_alanube = $7::jsonb,
+              zip_url = COALESCE($7::text, zip_url),
+              attached_document_url = COALESCE($8::text, attached_document_url),
+              respuesta_alanube = $9::jsonb,
               error_mensaje = NULL,
               updated_at = NOW()
         WHERE id::text = $1::text`,
@@ -1330,23 +1541,48 @@ async function applyDocumentWebhook(kind, doc) {
         incoming.cufe,
         incoming.estado,
         incoming.estado_dian,
-        files.xml || doc.xmlUrl || null,
-        files.pdf || doc.pdfUrl || null,
-        JSON.stringify({ webhook: kind, ...doc }),
+        files.xml,
+        files.pdf,
+        files.zip,
+        files.attachedDocument,
+        JSON.stringify({ webhook: kind, ...(rawPayload || {}), document: doc }),
       ],
     )
 
-    return { applied: true, facturaId: local.id, estado: incoming.estado }
+    return {
+      applied: true,
+      facturaId: local.id,
+      estado: incoming.estado,
+      idempotentState: !shouldApplyWebhookUpdate(local, incoming),
+    }
   })
 }
 
+function headerValueFromReq(req, headerName) {
+  if (!req) return ''
+  if (typeof req.get === 'function') {
+    const fromGet = req.get(headerName)
+    if (fromGet) return String(fromGet)
+  }
+  const headers = req.headers || {}
+  const direct = headers[headerName] || headers[String(headerName).toLowerCase()]
+  if (Array.isArray(direct)) return String(direct[0] || '')
+  return String(direct || '')
+}
+
+function secretsMatch(received, expected) {
+  const left = createHash('sha256').update(String(received || '')).digest()
+  const right = createHash('sha256').update(String(expected || '')).digest()
+  return timingSafeEqual(left, right)
+}
+
 export function verifyWebhookSecret(req) {
-  const expected = getAlanubeConfigFromEnv().webhookSecret
-  if (!expected) return true
-  const header =
-    req.headers['x-api-key'] ||
-    req.headers['x-webhook-secret'] ||
-    req.query?.secret ||
-    ''
-  return String(header) === expected
+  const { webhookHeaderName, webhookHeaderValue } = getAlanubeWebhookAuthConfig()
+  if (!webhookHeaderValue) return true
+  const received =
+    headerValueFromReq(req, webhookHeaderName) ||
+    headerValueFromReq(req, 'x-api-key') ||
+    headerValueFromReq(req, 'x-webhook-secret')
+  if (!received) return false
+  return secretsMatch(received, webhookHeaderValue)
 }
