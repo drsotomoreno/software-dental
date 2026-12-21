@@ -49,7 +49,7 @@ export async function listarFacturasAlanubeParaRips(pacienteIds: string[]): Prom
   return dedupeFacturas(
     groups
       .flat()
-      .map(alanubeComoFacturaRips)
+      .map((factura) => alanubeComoFacturaRips(factura))
       .filter((item): item is FacturaRipsAlanube => Boolean(item)),
   )
 }

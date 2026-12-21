@@ -4,11 +4,16 @@ export function numeroCompletoAlanube(factura) {
   return `${String(factura?.prefijo || '').trim()}${String(factura?.numero ?? '').trim()}`
 }
 
-export function facturaAlanubeListaParaRips(factura) {
+export function facturaAlanubeListaParaRips(factura, opciones = {}) {
   if (!factura) return false
   const aceptada =
     isAlanubeAcceptedEstado(factura.estado) || isAlanubeAcceptedEstado(factura.estado_dian)
-  return aceptada && Boolean(String(factura.cufe || '').trim())
+  if (!aceptada || !String(factura.cufe || '').trim()) return false
+  const ambiente = String(factura.ambiente || '').trim().toLowerCase()
+  const prefijo = String(factura.prefijo || '').trim().toUpperCase()
+  const sandbox = ambiente === 'sandbox' || prefijo === 'SETP' || String(factura.invoiceNumber || '').toUpperCase().startsWith('SETP')
+  if (opciones.excluirSandbox && sandbox) return false
+  return true
 }
 
 export function alanubeComoFacturaRips(factura) {

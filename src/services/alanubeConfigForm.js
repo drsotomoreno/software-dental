@@ -61,7 +61,12 @@ export function camposObligatoriosFaltantes(form = {}) {
   if (!String(form.resolucion_numero || '').trim()) faltan.push('resolucion_numero')
   if (!String(form.direccion_fiscal || '').trim()) faltan.push('direccion_fiscal')
   if (!/^\d{2}$/.test(String(form.departamento_codigo || '').trim())) faltan.push('departamento_codigo')
-  if (!/^\d{5}$/.test(String(form.ciudad_codigo || '').trim())) faltan.push('ciudad_codigo')
+  const departamento = String(form.departamento_codigo || '').trim()
+  const ciudad = String(form.ciudad_codigo || '').trim()
+  if (!/^\d{5}$/.test(ciudad) || (/^\d{2}$/.test(departamento) && !ciudad.startsWith(departamento))) {
+    faltan.push('ciudad_codigo')
+  }
+  if (!/^[A-Za-z]{2}$/.test(String(form.pais || 'CO').trim())) faltan.push('pais')
   if (!String(form.email_fiscal || '').includes('@')) faltan.push('email_fiscal')
   if (String(form.telefono || '').replace(/\D/g, '').length < 7) faltan.push('telefono')
   if (!/^\d{3,10}$/.test(String(form.ciiu || '').trim())) faltan.push('ciiu')

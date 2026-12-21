@@ -269,3 +269,26 @@ COMMENT ON COLUMN facturas_electronicas.historia_clinica_id IS
   'UUID soft-reference a historia/clinical-sync (sin FK: historias_clinicas eliminada).';
 COMMENT ON COLUMN facturas_electronicas.cufe IS
   'CUFE DIAN; listo para vincular FEV-RIPS junto con xml_url.';
+
+-- Ambiente Sandbox vs producción. Conserva la evidencia SETP; no borra filas.
+ALTER TABLE clinica_alanube_config ADD COLUMN IF NOT EXISTS ambiente VARCHAR(20);
+ALTER TABLE clinica_alanube_config ADD COLUMN IF NOT EXISTS alanube_company_id_sandbox VARCHAR(80);
+ALTER TABLE clinica_alanube_config ADD COLUMN IF NOT EXISTS technical_key VARCHAR(120);
+ALTER TABLE facturas_electronicas ADD COLUMN IF NOT EXISTS ambiente VARCHAR(20);
+
+UPDATE clinica_alanube_config
+   SET ambiente = 'sandbox',
+       alanube_company_id_sandbox = COALESCE(alanube_company_id_sandbox, alanube_company_id)
+ WHERE COALESCE(ambiente, '') = ''
+   AND (
+     UPPER(BTRIM(COALESCE(prefijo_fe, ''))) = 'SETP'
+     OR BTRIM(COALESCE(resolucion_numero, '')) = '18760000001'
+   );
+
+UPDATE facturas_electronicas
+   SET ambiente = 'sandbox'
+ WHERE COALESCE(ambiente, '') = ''
+   AND UPPER(BTRIM(COALESCE(prefijo, ''))) = 'SETP';
+
+CREATE INDEX IF NOT EXISTS idx_facturas_electronicas_ambiente
+  ON facturas_electronicas (ambiente);

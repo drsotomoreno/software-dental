@@ -4,6 +4,7 @@ import { deflateRawSync } from 'node:zlib'
 import {
   extraerXmlDesdeZip,
   facturaAlanubeAceptada,
+  facturaAlanubeElegibleParaRips,
   hidratarSobreFevDesdeAlanube,
   numeroCompletoFactura,
 } from './alanubeFevRipsBridge.js'
@@ -41,6 +42,33 @@ test('acepta FEV Alanube con CUFE y arma prefijo+número', () => {
     true,
   )
   assert.equal(facturaAlanubeAceptada({ estado: 'REJECTED', cufe: 'abc' }), false)
+})
+
+test('en producción una FEV SETP no alimenta FEV-RIPS y la fila se conserva', () => {
+  const prev = process.env.ALANUBE_ENV
+  const sandbox = {
+    prefijo: 'SETP',
+    numero: 992122682,
+    cufe: 'CUFE-SANDBOX',
+    estado: 'ACCEPTED',
+    ambiente: 'sandbox',
+  }
+  process.env.ALANUBE_ENV = 'sandbox'
+  assert.equal(facturaAlanubeElegibleParaRips(sandbox), true)
+  process.env.ALANUBE_ENV = 'production'
+  assert.equal(facturaAlanubeAceptada(sandbox), true)
+  assert.equal(facturaAlanubeElegibleParaRips(sandbox), false)
+  assert.equal(
+    facturaAlanubeElegibleParaRips({
+      prefijo: 'FE',
+      numero: 10,
+      cufe: 'CUFE-REAL',
+      estado: 'ACCEPTED',
+      ambiente: 'production',
+    }),
+    true,
+  )
+  process.env.ALANUBE_ENV = prev
 })
 
 test('extrae XML de ZIP stored y deflate', () => {

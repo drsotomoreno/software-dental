@@ -38,6 +38,7 @@ type AlanubeFormState = {
   email_fiscal: string
   telefono: string
   ciiu: string
+  technical_key: string
 }
 
 const shell = {
@@ -73,6 +74,7 @@ const emptyForm = (): AlanubeFormState => ({
   email_fiscal: '',
   telefono: '',
   ciiu: '8621',
+  technical_key: '',
 })
 
 export function ConfiguracionAlanubeTab() {
@@ -91,15 +93,22 @@ export function ConfiguracionAlanubeTab() {
   const [companyMeta, setCompanyMeta] = useState<{
     alanube_company_id: string | null
     company_status: string
+    technical_key_configurada: boolean
   }>({
     alanube_company_id: null,
     company_status: 'PENDING',
+    technical_key_configurada: false,
   })
+  const [ambienteOperacion, setAmbienteOperacion] = useState('sandbox')
 
   const applyConfig = (config: Awaited<ReturnType<typeof fetchAlanubeConfig>>['config']) => {
     if (!config) {
       setForm(emptyForm())
-      setCompanyMeta({ alanube_company_id: null, company_status: 'PENDING' })
+      setCompanyMeta({
+        alanube_company_id: null,
+        company_status: 'PENDING',
+        technical_key_configurada: false,
+      })
       return
     }
     setForm({
@@ -124,10 +133,12 @@ export function ConfiguracionAlanubeTab() {
       email_fiscal: config.email_fiscal || '',
       telefono: config.telefono || '',
       ciiu: config.ciiu || '8621',
+      technical_key: '',
     })
     setCompanyMeta({
       alanube_company_id: config.alanube_company_id || null,
       company_status: config.company_status || 'PENDING',
+      technical_key_configurada: config.technical_key_configurada === true,
     })
   }
 
@@ -139,6 +150,7 @@ export function ConfiguracionAlanubeTab() {
       setClinicaId(payload.clinica_id || selectedClinicId || '')
       setClinicas(payload.clinicas || [])
       setRequiereSelector(payload.requiere_selector === true)
+      setAmbienteOperacion(payload.ambiente_operacion || 'sandbox')
       applyConfig(payload.config)
     } catch (err) {
       setError(err instanceof Error ? err.message : 'No se pudo cargar la configuración del emisor.')
@@ -181,11 +193,14 @@ export function ConfiguracionAlanubeTab() {
         rango_desde: form.rango_desde === '' ? null : Number(form.rango_desde),
         rango_hasta: form.rango_hasta === '' ? null : Number(form.rango_hasta),
         consecutivo_actual: Number(form.consecutivo_actual) || 0,
+        technical_key: form.technical_key.trim() || undefined,
       })
       setCompanyMeta({
         alanube_company_id: result.config?.alanube_company_id || null,
         company_status: result.config?.company_status || 'PENDING',
+        technical_key_configurada: result.config?.technical_key_configurada === true,
       })
+      setForm((prev) => ({ ...prev, technical_key: '' }))
       if (result.clinica_id) setClinicaId(result.clinica_id)
       setMessage('Configuración guardada y emisor electrónico DIAN registrado.')
     } catch (err) {
@@ -203,7 +218,17 @@ export function ConfiguracionAlanubeTab() {
     )
   }
 
-  const puedeGuardar = canEdit && !saving && formularioEmisorListo(form) && Boolean(clinicaId)
+  const produccion = ambienteOperacion === 'production'
+  const resolucionSandbox =
+    form.prefijo_fe.trim().toUpperCase() === 'SETP' || form.resolucion_numero.trim() === '18760000001'
+  const claveLista = !produccion || Boolean(form.technical_key.trim()) || companyMeta.technical_key_configurada
+  const puedeGuardar =
+    canEdit &&
+    !saving &&
+    formularioEmisorListo(form) &&
+    Boolean(clinicaId) &&
+    claveLista &&
+    !(produccion && resolucionSandbox)
   const pideDv = dvObligatorio(form.tipo_persona)
 
   return (
@@ -218,6 +243,10 @@ export function ConfiguracionAlanubeTab() {
       <div className="rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-sm text-slate-700">
         Emisor electrónico DIAN:{' '}
         <strong>{etiquetaEmisorDian(companyMeta.alanube_company_id, companyMeta.company_status)}</strong>
+        <span className="mt-1 block text-slate-600">
+          Ambiente del servidor: {produccion ? 'producción' : 'sandbox'}. Las facturas SETP de prueba se conservan y no
+          se usan para la FEV real cuando el ambiente es producción.
+        </span>
       </div>
 
       {requiereSelector && clinicas.length > 1 ? (
@@ -311,6 +340,12 @@ export function ConfiguracionAlanubeTab() {
             required
             minLength={5}
           />
+          {form.tipo_persona === 'NATURAL' ? (
+            <p className="mt-1 text-sm text-slate-600">
+              Persona natural: nombre completo como en el RUT. La cédula puede ir sin DV; si informa el DV, el emisor se
+              registra con NIT.
+            </p>
+          ) : null}
         </div>
 
         <div>
@@ -490,6 +525,22 @@ export function ConfiguracionAlanubeTab() {
                 value={form.consecutivo_actual}
                 disabled={!canEdit}
                 onChange={(e) => setField('consecutivo_actual', Number(e.target.value) || 0)}
+              />
+            </div>
+            <div>
+              <label className={labelClass}>Clave técnica de la resolución</label>
+              <input
+                type="password"
+                autoComplete="off"
+                className={fieldClass}
+                value={form.technical_key}
+                disabled={!canEdit}
+                onChange={(e) => setField('technical_key', e.target.value)}
+                placeholder={
+                  companyMeta.technical_key_configurada
+                    ? 'Clave técnica ya guardada'
+                    : 'Obligatoria para producción'
+                }
               />
             </div>
             <div className="flex items-end pb-2">

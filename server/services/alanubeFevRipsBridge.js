@@ -5,6 +5,7 @@
 import { inflateRawSync } from 'node:zlib'
 import { withPgClientInteractive } from './durableStore.js'
 import { canalDeEnvio, leerXmlFev } from './sisproMuvService.js'
+import { esAmbienteProduccion, esFacturaSandbox } from './alanubeService.js'
 
 const ACCEPTED = new Set(['ACCEPTED', 'ACCEPTED_WITH_OBSERVATIONS'])
 const FETCH_TIMEOUT_MS = 20_000
@@ -26,6 +27,13 @@ export function facturaAlanubeAceptada(row) {
   const estado = texto(row.estado).toUpperCase()
   const dian = texto(row.estado_dian).toUpperCase()
   return Boolean(texto(row.cufe)) && (ACCEPTED.has(estado) || ACCEPTED.has(dian))
+}
+
+/** En producción, las FEV SETP/Sandbox quedan archivadas y no alimentan FEV-RIPS. */
+export function facturaAlanubeElegibleParaRips(row) {
+  if (!facturaAlanubeAceptada(row)) return false
+  if (esAmbienteProduccion() && esFacturaSandbox(row)) return false
+  return true
 }
 
 export function leerCufeSobre(envelope = {}) {
@@ -132,7 +140,7 @@ export async function buscarFacturaAlanubeParaRips(query = {}, deps = {}) {
           ORDER BY created_at DESC LIMIT 1`,
         [clinicaId, cufe],
       )
-      if (byCufe.rows[0] && facturaAlanubeAceptada(byCufe.rows[0])) return byCufe.rows[0]
+      if (byCufe.rows[0] && facturaAlanubeElegibleParaRips(byCufe.rows[0])) return byCufe.rows[0]
     }
 
     const facturaId = texto(query.facturaId)
@@ -143,7 +151,7 @@ export async function buscarFacturaAlanubeParaRips(query = {}, deps = {}) {
           LIMIT 1`,
         [clinicaId, facturaId],
       )
-      if (byId.rows[0] && facturaAlanubeAceptada(byId.rows[0])) return byId.rows[0]
+      if (byId.rows[0] && facturaAlanubeElegibleParaRips(byId.rows[0])) return byId.rows[0]
     }
 
     const numFactura = texto(query.numFactura)
@@ -155,7 +163,7 @@ export async function buscarFacturaAlanubeParaRips(query = {}, deps = {}) {
           LIMIT 80`,
         [clinicaId],
       )
-      const match = listed.rows.find((row) => facturaAlanubeAceptada(row) && coincideNumero(row, numFactura))
+      const match = listed.rows.find((row) => facturaAlanubeElegibleParaRips(row) && coincideNumero(row, numFactura))
       if (match) return match
     }
 
@@ -174,7 +182,7 @@ export async function buscarFacturaAlanubeParaRips(query = {}, deps = {}) {
       }
       sql += ` ORDER BY created_at DESC LIMIT 20`
       const listed = await client.query(sql, params)
-      return listed.rows.find((row) => facturaAlanubeAceptada(row)) || null
+      return listed.rows.find((row) => facturaAlanubeElegibleParaRips(row)) || null
     }
 
     return null

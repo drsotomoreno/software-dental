@@ -37,4 +37,5 @@ test('el estado del emisor no expone el proveedor', () => {
   assert.equal(etiquetaEmisorDian('01ABC', 'PENDING'), 'Pendiente')
   assert.equal(etiquetaEmisorDian('01ABC', 'ACTIVE'), 'Activo')
   assert.deepEqual(camposObligatoriosFaltantes({ ...completo, email_fiscal: '' }), ['email_fiscal'])
+  assert.deepEqual(camposObligatoriosFaltantes({ ...completo, ciudad_codigo: '05001' }), ['ciudad_codigo'])
 })

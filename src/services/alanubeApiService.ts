@@ -30,6 +30,9 @@ export type AlanubeConfig = {
   email_fiscal?: string | null
   telefono?: string | null
   ciiu?: string | null
+  ambiente?: string | null
+  alanube_company_id_sandbox?: string | null
+  technical_key_configurada?: boolean
 }
 
 export type AlanubeClinicOption = {
@@ -42,6 +45,7 @@ export type AlanubeConfigResponse = {
   clinica_id?: string
   clinicas?: AlanubeClinicOption[]
   requiere_selector?: boolean
+  ambiente_operacion?: 'sandbox' | 'production' | string
 }
 
 export type AlanubeFactura = {
@@ -61,6 +65,7 @@ export type AlanubeFactura = {
   pdf_url?: string | null
   zip_url?: string | null
   attached_document_url?: string | null
+  ambiente?: string | null
   zip_expired?: boolean
   error_mensaje?: string | null
   created_at?: string
@@ -119,6 +124,7 @@ export async function fetchAlanubeConfig(clinicaId?: string): Promise<AlanubeCon
     clinica_id: payload.clinica_id,
     clinicas: payload.clinicas || [],
     requiere_selector: payload.requiere_selector === true,
+    ambiente_operacion: payload.ambiente_operacion,
   }
 }
 

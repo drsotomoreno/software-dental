@@ -14,6 +14,9 @@ import {
   extractAlanubeInvoiceId,
   interpretAlanubeInvoiceError,
   isAlanubeSignedUrlExpired,
+  buildAlanubeInvoiceCompany,
+  esCompanyIdSandbox,
+  esFacturaSandbox,
   mapCompanyPayloadFromConfig,
   mapOdontologyItemsToAlanube,
   mapRemoteInvoiceState,
@@ -202,6 +205,10 @@ test('migración SQL define tablas, UNIQUE y checks', async () => {
   assert.match(sql, /ciudad_codigo/)
   assert.match(sql, /email_fiscal/)
   assert.match(sql, /ciiu/)
+  assert.match(sql, /ambiente/)
+  assert.match(sql, /technical_key/)
+  assert.match(sql, /alanube_company_id_sandbox/)
+  assert.match(sql, /UPPER\(BTRIM\(COALESCE\(prefijo, ''\)\)\) = 'SETP'/)
   assert.match(sql, /zip_url/)
   assert.match(sql, /attached_document_url/)
   assert.doesNotMatch(sql, /REFERENCES historias_clinicas/)
@@ -278,10 +285,70 @@ test('persona natural puede registrar compañía sin DV explícito y con datos f
   assert.equal(payload.organizationType, 2)
   assert.equal(payload.identificationType, '13')
   assert.equal(payload.dv.length, 1)
+  assert.equal(payload.name, 'Mauricio Soto Ruiz')
   assert.equal(payload.address.address, 'Calle 10 # 20-30')
   assert.equal(payload.address.city, '11001')
+  assert.equal(payload.address.department, '11')
   assert.equal(payload.email, 'factura@clinica.test')
+  assert.equal(payload.phone, '3001234567')
   assert.deepEqual(payload.economicActivities, ['8621'])
+  assert.notEqual(payload.address.address, 'Cra. 13 #12-12')
+})
+
+test('persona natural con DV se registra como NIT y rechaza dirección de relleno', () => {
+  const payload = mapCompanyPayloadFromConfig({
+    nit: '79904620',
+    dv: '4',
+    razon_social: 'Mauricio Soto Ruiz',
+    tipo_persona: 'NATURAL',
+    regimen_tributario: 'ORDINARIO',
+    responsabilidad_fiscal: 'O-13;O-15',
+    direccion_fiscal: 'Calle 10 # 20-30',
+    departamento_codigo: '11',
+    ciudad_codigo: '11001',
+    pais: 'CO',
+    email_fiscal: 'factura@clinica.test',
+    telefono: '3001234567',
+    ciiu: '8621',
+  })
+  assert.equal(payload.identificationType, '31')
+  assert.equal(payload.organizationType, 2)
+  assert.equal(payload.regimeCode, 'O-13;O-15')
+  assert.throws(
+    () =>
+      mapCompanyPayloadFromConfig({
+        nit: '79904620',
+        razon_social: 'Mauricio Soto Ruiz',
+        tipo_persona: 'NATURAL',
+        regimen_tributario: 'ORDINARIO',
+      }),
+    (err) => err.code === 'VALIDATION',
+  )
+})
+
+test('la FEV usa el correo y la dirección fiscal guardados', () => {
+  const company = buildAlanubeInvoiceCompany({
+    alanube_company_id: '01COMPANY',
+    email_fiscal: 'factura@clinica.test',
+    telefono: '3001234567',
+    direccion_fiscal: 'Calle 10 # 20-30',
+    departamento_codigo: '11',
+    ciudad_codigo: '11001',
+    pais: 'CO',
+    ciiu: '8621',
+  })
+  assert.equal(company.email, 'factura@clinica.test')
+  assert.equal(company.address.address, 'Calle 10 # 20-30')
+  assert.equal(company.address.city, '11001')
+})
+
+test('SETP queda marcada como factura Sandbox', () => {
+  assert.equal(esFacturaSandbox({ prefijo: 'SETP', numero: 992209948 }), true)
+  assert.equal(esFacturaSandbox({ prefijo: 'SETP', numero: 992122682 }), true)
+  assert.equal(esFacturaSandbox({ prefijo: 'FE', numero: 12, ambiente: 'production' }), false)
+  assert.equal(esFacturaSandbox({ prefijo: 'FE', numero: 12, ambiente: 'sandbox' }), true)
+  assert.equal(esCompanyIdSandbox('01M8Q0S17WG3RYR0N1SVPKVBG3'), true)
+  assert.equal(esCompanyIdSandbox('01PRODUCCION'), false)
 })
 
 test('companies payload incluye webhooks COL con header fijo', () => {
@@ -295,6 +362,13 @@ test('companies payload incluye webhooks COL con header fijo', () => {
     razon_social: 'Clinica Demo SAS',
     tipo_persona: 'JURIDICA',
     regimen_tributario: 'ORDINARIO',
+    direccion_fiscal: 'Calle 10 # 20-30',
+    departamento_codigo: '11',
+    ciudad_codigo: '11001',
+    pais: 'CO',
+    email_fiscal: 'factura@clinica.test',
+    telefono: '3001234567',
+    ciiu: '8621',
   })
   assert.equal(payload.webhooks.invoices.emissionFinished.url, 'https://www.mihistoriadental.com/api/alanube/webhook')
   assert.equal(payload.webhooks.creditNotes.emissionFinished.headers['x-api-key'], 'ticket-5739-secret')

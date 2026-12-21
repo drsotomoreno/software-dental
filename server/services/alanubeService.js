@@ -33,9 +33,36 @@ export function normalizeAlanubeBaseUrl(raw) {
   return url.replace(/\/+$/, '')
 }
 
+export function alanubeEnvActual() {
+  const env = String(process.env.ALANUBE_ENV || 'sandbox').trim().toLowerCase()
+  return env === 'production' || env === 'prod' ? 'production' : 'sandbox'
+}
+
+export function esAmbienteProduccion() {
+  return alanubeEnvActual() === 'production'
+}
+
+/** Factura de habilitación/Sandbox. SETP y el rango 990000000–995000000 no son FEV de producción. */
+export function esFacturaSandbox(row = {}) {
+  const ambiente = String(row.ambiente || '').trim().toLowerCase()
+  if (ambiente === 'sandbox') return true
+  if (ambiente === 'production') return false
+  const prefijo = String(row.prefijo || row.prefijo_fe || '').trim().toUpperCase()
+  return prefijo === 'SETP'
+}
+
+export function ambienteDeConfig(row = {}) {
+  const stored = String(row?.ambiente || '').trim().toLowerCase()
+  if (stored === 'sandbox' || stored === 'production') return stored
+  const prefijo = String(row?.prefijo_fe || '').trim().toUpperCase()
+  const resolucion = String(row?.resolucion_numero || '').trim()
+  if (prefijo === 'SETP' || resolucion === '18760000001') return 'sandbox'
+  return ''
+}
+
 export function getAlanubeConfigFromEnv() {
   return {
-    env: String(process.env.ALANUBE_ENV || 'sandbox').trim() || 'sandbox',
+    env: alanubeEnvActual(),
     baseUrl: normalizeAlanubeBaseUrl(process.env.ALANUBE_BASE_URL || DEFAULT_SANDBOX_BASE),
     token: String(process.env.ALANUBE_RESELLER_TOKEN || '').trim(),
     ...getAlanubeWebhookAuthConfig(),
@@ -161,14 +188,18 @@ export const ALANUBE_SANDBOX_RESOLUTION = {
 }
 
 export const ALANUBE_SANDBOX_TESTSET_GOVERNMENT_ID = 'a70562e0-631e-4ceb-aa65-36887b57dc17'
+export const ALANUBE_SANDBOX_COMPANY_ID = '01M8Q0S17WG3RYR0N1SVPKVBG3'
+
+export function esCompanyIdSandbox(companyId) {
+  return String(companyId || '').trim() === ALANUBE_SANDBOX_COMPANY_ID
+}
 
 /**
  * Resolución DIAN para POST /invoices (campos requeridos COL v1).
  * @param {{ prefijo_fe?: string|null, resolucion_numero?: string|null, rango_desde?: number|null, rango_hasta?: number|null, fecha_desde?: string|Date|null, fecha_hasta?: string|Date|null, technical_key?: string|null }} config
  */
 export function buildAlanubeResolution(config = {}) {
-  const env = String(process.env.ALANUBE_ENV || 'sandbox').trim().toLowerCase()
-  const sandbox = env !== 'production' && env !== 'prod'
+  const sandbox = !esAmbienteProduccion()
   const base = sandbox ? { ...ALANUBE_SANDBOX_RESOLUTION } : {}
   const prefix = String(config.prefijo_fe || base.prefix || '').trim() || (sandbox ? 'SETP' : '')
   const resolutionNumber =
@@ -516,9 +547,70 @@ export function shouldApplyWebhookUpdate(current, incoming) {
   return !(sameEstado && sameDian && sameCufe)
 }
 
+export function normalizeRegimeCode(responsabilidad, regimen) {
+  const raw = String(responsabilidad || '').trim().toUpperCase().replace(/\s+/g, '')
+  if (/^(?:[A-Z]-?\d{1,3}|R-99-PN)(?:;(?:[A-Z]-?\d{1,3}|R-99-PN))*$/.test(raw)) return raw
+  const first = raw.split(/[;,]/)[0]
+  if (/^(?:[A-Z]-?\d{1,3}|R-99-PN)$/.test(first)) return first
+  return defaultRegimeCode(regimen)
+}
+
+export function assertDatosFiscalesEmisor(configData = {}) {
+  const tipo = String(configData.tipo_persona || 'JURIDICA').toUpperCase()
+  const direccion = String(configData.direccion_fiscal || configData.addressLine || configData.address?.address || '').trim()
+  const departamento = String(
+    configData.departamento_codigo || configData.department || configData.address?.department || '',
+  )
+    .replace(/\D/g, '')
+    .slice(0, 2)
+  const ciudad = String(configData.ciudad_codigo || configData.city || configData.address?.city || '')
+    .replace(/\D/g, '')
+    .slice(0, 5)
+  const pais = String(configData.pais || configData.address?.country || 'CO').trim().toUpperCase().slice(0, 2)
+  const email = String(configData.email_fiscal || configData.email || '').trim()
+  const telefono = String(configData.telefono || configData.phone || '').replace(/\D/g, '')
+  const ciiu = String(
+    Array.isArray(configData.economicActivities)
+      ? configData.economicActivities[0]
+      : configData.ciiu || configData.economicActivities || '',
+  )
+    .replace(/\D/g, '')
+    .slice(0, 10)
+
+  if (direccion.length < 5) {
+    throw Object.assign(new Error('La dirección fiscal del emisor es obligatoria.'), { code: 'VALIDATION' })
+  }
+  if (!/^\d{2}$/.test(departamento)) {
+    throw Object.assign(new Error('El departamento DANE del emisor debe tener 2 dígitos.'), { code: 'VALIDATION' })
+  }
+  if (!/^\d{5}$/.test(ciudad) || !ciudad.startsWith(departamento)) {
+    throw Object.assign(
+      new Error('El municipio DANE debe tener 5 dígitos y corresponder al departamento.'),
+      { code: 'VALIDATION' },
+    )
+  }
+  if (!/^[A-Z]{2}$/.test(pais)) {
+    throw Object.assign(new Error('El país del emisor debe ser un código ISO de 2 letras.'), { code: 'VALIDATION' })
+  }
+  if (!email.includes('@')) {
+    throw Object.assign(new Error('El correo fiscal del emisor es obligatorio.'), { code: 'VALIDATION' })
+  }
+  if (telefono.length < 7) {
+    throw Object.assign(new Error('El teléfono fiscal del emisor es obligatorio.'), { code: 'VALIDATION' })
+  }
+  if (!/^\d{3,10}$/.test(ciiu)) {
+    throw Object.assign(new Error('La actividad económica CIIU del emisor es obligatoria.'), { code: 'VALIDATION' })
+  }
+  if (tipo === 'NATURAL' && String(configData.razon_social || '').trim().length < 5) {
+    throw Object.assign(new Error('El nombre completo debe tener al menos 5 caracteres.'), { code: 'VALIDATION' })
+  }
+  return { direccion, departamento, ciudad, pais, email, telefono, ciiu }
+}
+
 export function mapCompanyPayloadFromConfig(configData) {
   const nit = String(configData.nit || '').replace(/\D/g, '')
-  let dv = String(configData.dv || '').replace(/\D/g, '').slice(0, 1)
+  const dvInformado = String(configData.dv || '').replace(/\D/g, '').slice(0, 1)
+  let dv = dvInformado
   const tipo = String(configData.tipo_persona || 'JURIDICA').toUpperCase()
   const name = String(configData.razon_social || '').trim()
   if (name.length < 5) {
@@ -531,19 +623,22 @@ export function mapCompanyPayloadFromConfig(configData) {
       { code: 'VALIDATION' },
     )
   }
-  if (!nit) {
+  if (!nit || nit.length < 5) {
     throw Object.assign(new Error('El NIT o la cédula del emisor es obligatorio.'), { code: 'VALIDATION' })
   }
   if (!dv && tipo === 'NATURAL') dv = String(computeNitDv(nit))
   if (!dv) {
     throw Object.assign(new Error('El DV es obligatorio para persona jurídica.'), { code: 'VALIDATION' })
   }
+  if (dvInformado && Number(dvInformado) !== computeNitDv(nit)) {
+    throw Object.assign(new Error('El DV no corresponde al NIT o la cédula del emisor.'), { code: 'VALIDATION' })
+  }
 
+  const fiscal = assertDatosFiscalesEmisor(configData)
   const organizationType = tipo === 'NATURAL' ? 2 : 1
-  const identificationType = tipo === 'NATURAL' ? '13' : '31'
-  const regimeCode =
-    String(configData.responsabilidad_fiscal || '').trim() ||
-    defaultRegimeCode(configData.regimen_tributario)
+  // Persona natural con cédula y sin DV: tipo 13. Si informa DV, el RUT la identifica como NIT (31).
+  const identificationType = tipo === 'NATURAL' ? (dvInformado ? '31' : '13') : '31'
+  const regimeCode = normalizeRegimeCode(configData.responsabilidad_fiscal, configData.regimen_tributario)
 
   const payload = {
     name,
@@ -554,26 +649,40 @@ export function mapCompanyPayloadFromConfig(configData) {
     organizationType,
     identificationType,
     regimeCode,
-    email: String(configData.email_fiscal || configData.email || '').trim() || undefined,
-    phone: String(configData.telefono || configData.phone || '').trim() || undefined,
-    address: configData.address || {
-      address: String(configData.direccion_fiscal || configData.addressLine || 'Cra. 13 #12-12').trim(),
-      city: String(configData.ciudad_codigo || configData.city || '11001').replace(/\D/g, '').slice(0, 5) || '11001',
-      department:
-        String(configData.departamento_codigo || configData.department || '11').replace(/\D/g, '').slice(0, 2) || '11',
-      country: String(configData.pais || 'CO').trim().toUpperCase().slice(0, 2) || 'CO',
+    email: fiscal.email,
+    phone: fiscal.telefono,
+    address: {
+      address: fiscal.direccion,
+      city: fiscal.ciudad,
+      department: fiscal.departamento,
+      country: fiscal.pais,
     },
-    economicActivities: Array.isArray(configData.economicActivities)
-      ? configData.economicActivities
-      : configData.ciiu || configData.economicActivities
-        ? [String(configData.ciiu || configData.economicActivities).replace(/\D/g, '')]
-        : ['8621'],
+    economicActivities: [fiscal.ciiu],
     webhooks: configData.webhooks || buildAlanubeCompanyWebhooks() || undefined,
   }
   // Solo en alta: associated. No forzar type al actualizar una main existente.
   if (configData.type) payload.type = configData.type
   else if (!configData.alanube_company_id && !configData.skipType) payload.type = 'associated'
   return payload
+}
+
+export function buildAlanubeInvoiceCompany(cfg = {}) {
+  const fiscal = assertDatosFiscalesEmisor({
+    ...cfg,
+    email: cfg.email_fiscal || cfg.email,
+    telefono: cfg.telefono || cfg.phone,
+  })
+  return {
+    id: cfg.alanube_company_id,
+    email: fiscal.email,
+    phone: fiscal.telefono,
+    address: {
+      address: fiscal.direccion,
+      city: fiscal.ciudad,
+      department: fiscal.departamento,
+      country: fiscal.pais,
+    },
+  }
 }
 
 function defaultRegimeCode(regimen) {
@@ -696,6 +805,9 @@ function rowConfig(row) {
     email_fiscal: row.email_fiscal || null,
     telefono: row.telefono || null,
     ciiu: row.ciiu || null,
+    ambiente: ambienteDeConfig(row) || null,
+    alanube_company_id_sandbox: row.alanube_company_id_sandbox || null,
+    technical_key_configurada: Boolean(String(row.technical_key || '').trim()),
     created_at: row.created_at,
     updated_at: row.updated_at,
   }
@@ -723,6 +835,7 @@ function rowFactura(row) {
     zip_url: row.zip_url || null,
     attached_document_url: row.attached_document_url || null,
     zip_expired: isAlanubeSignedUrlExpired(row.zip_url),
+    ambiente: esFacturaSandbox(row) ? 'sandbox' : row.ambiente || 'production',
     rips_cuv: row.rips_cuv,
     payload_enviado: row.payload_enviado,
     respuesta_alanube: row.respuesta_alanube,
@@ -772,14 +885,46 @@ export async function guardarConfiguracionYRegistrarEmpresa(clinicaId, configDat
         [clinica],
       )
       const prev = existing.rows[0] || null
-      let alanubeCompanyId = prev?.alanube_company_id || configData.alanube_company_id || null
-      let companyStatus = prev?.company_status || 'PENDING'
+      const ambienteOperacion = alanubeEnvActual()
+      const ambientePrevio = ambienteDeConfig(prev || {})
+      const prefijoNuevo = String(configData.prefijo_fe || prev?.prefijo_fe || '').trim().toUpperCase()
+      const resolucionNueva = String(configData.resolucion_numero || prev?.resolucion_numero || '').trim()
+      if (ambienteOperacion === 'production') {
+        if (prefijoNuevo === 'SETP' || resolucionNueva === '18760000001') {
+          throw Object.assign(
+            new Error('La resolución Sandbox SETP no puede usarse para emitir FEV de producción.'),
+            { code: 'SANDBOX_RESOLUTION' },
+          )
+        }
+      }
+      const cambiaDeSandboxAProduccion =
+        ambienteOperacion === 'production' && ambientePrevio === 'sandbox' && Boolean(prev?.alanube_company_id)
+      let alanubeCompanyId = cambiaDeSandboxAProduccion
+        ? null
+        : prev?.alanube_company_id || configData.alanube_company_id || null
+      let companyStatus = cambiaDeSandboxAProduccion ? 'PENDING' : prev?.company_status || 'PENDING'
+      const companyIdSandbox =
+        prev?.alanube_company_id_sandbox ||
+        (ambientePrevio === 'sandbox' ? prev?.alanube_company_id : null) ||
+        null
+      const technicalKey =
+        String(configData.technical_key || '').trim() ||
+        String(prev?.technical_key || '').trim() ||
+        null
 
       // Recalcular payload sin forzar type=associated si ya hay company id (posible main).
       const payload = mapCompanyPayloadFromConfig({
+        ...prev,
         ...configData,
         tipo_persona: tipo,
         regimen_tributario: regimen,
+        direccion_fiscal: configData.direccion_fiscal || prev?.direccion_fiscal,
+        departamento_codigo: configData.departamento_codigo || prev?.departamento_codigo,
+        ciudad_codigo: configData.ciudad_codigo || prev?.ciudad_codigo,
+        pais: configData.pais || prev?.pais,
+        email_fiscal: configData.email_fiscal || configData.email || prev?.email_fiscal,
+        telefono: configData.telefono || prev?.telefono,
+        ciiu: configData.ciiu || prev?.ciiu,
         alanube_company_id: alanubeCompanyId,
         skipType: Boolean(alanubeCompanyId),
       })
@@ -844,6 +989,9 @@ export async function guardarConfiguracionYRegistrarEmpresa(clinicaId, configDat
         String(configData.email_fiscal || configData.email || prev?.email_fiscal || '').trim() || null,
         String(configData.telefono || prev?.telefono || '').trim() || null,
         String(configData.ciiu || prev?.ciiu || '').replace(/\D/g, '').slice(0, 10) || null,
+        ambienteOperacion,
+        companyIdSandbox,
+        technicalKey,
       ]
 
       const { rows } = await client.query(
@@ -853,14 +1001,16 @@ export async function guardarConfiguracionYRegistrarEmpresa(clinicaId, configDat
             resolucion_numero, rango_desde, rango_hasta, fecha_desde, fecha_hasta,
             consecutivo_actual, servicios_salud_excluidos_iva,
             direccion_fiscal, departamento_codigo, ciudad_codigo, pais,
-            email_fiscal, telefono, ciiu, updated_at
+            email_fiscal, telefono, ciiu, ambiente, alanube_company_id_sandbox,
+            technical_key, updated_at
           ) VALUES (
             $1::uuid, $2::text, $3::text, $4::text, $5::text, $6::text,
             $7::text, $8::text, $9::text, $10::text,
             $11::text, $12::int, $13::int, $14::date, $15::date,
             $16::int, $17::boolean,
             $18::text, $19::text, $20::text, $21::text,
-            $22::text, $23::text, $24::text, NOW()
+            $22::text, $23::text, $24::text, $25::text, $26::text,
+            $27::text, NOW()
           )
           ON CONFLICT (clinica_id) DO UPDATE SET
             alanube_company_id = EXCLUDED.alanube_company_id,
@@ -886,6 +1036,12 @@ export async function guardarConfiguracionYRegistrarEmpresa(clinicaId, configDat
             email_fiscal = COALESCE(EXCLUDED.email_fiscal, clinica_alanube_config.email_fiscal),
             telefono = COALESCE(EXCLUDED.telefono, clinica_alanube_config.telefono),
             ciiu = COALESCE(EXCLUDED.ciiu, clinica_alanube_config.ciiu),
+            ambiente = EXCLUDED.ambiente,
+            alanube_company_id_sandbox = COALESCE(
+              EXCLUDED.alanube_company_id_sandbox,
+              clinica_alanube_config.alanube_company_id_sandbox
+            ),
+            technical_key = COALESCE(EXCLUDED.technical_key, clinica_alanube_config.technical_key),
             updated_at = NOW()
           RETURNING *`,
         params,
@@ -1008,6 +1164,37 @@ export async function emitirFacturaElectronica({
           code: 'COMPANY_MISSING',
         })
       }
+      if (esAmbienteProduccion()) {
+        const prefijoCfg = String(cfg.prefijo_fe || '').trim().toUpperCase()
+        if (prefijoCfg === 'SETP' || String(cfg.resolucion_numero || '').trim() === '18760000001') {
+          throw Object.assign(
+            new Error('No se puede emitir FEV de producción con la resolución Sandbox SETP.'),
+            { code: 'SANDBOX_RESOLUTION' },
+          )
+        }
+        if (ambienteDeConfig(cfg) === 'sandbox') {
+          throw Object.assign(
+            new Error('El emisor sigue registrado en Sandbox. Registre la compañía de producción antes de emitir.'),
+            { code: 'SANDBOX_COMPANY' },
+          )
+        }
+        if (
+          esCompanyIdSandbox(cfg.alanube_company_id) ||
+          (cfg.alanube_company_id_sandbox && cfg.alanube_company_id === cfg.alanube_company_id_sandbox)
+        ) {
+          throw Object.assign(
+            new Error('El identificador de compañía Sandbox no puede emitir FEV de producción.'),
+            { code: 'SANDBOX_COMPANY' },
+          )
+        }
+        const technicalKey = String(cfg.technical_key || process.env.ALANUBE_TECHNICAL_KEY || '').trim()
+        if (!technicalKey) {
+          throw Object.assign(
+            new Error('Falta la clave técnica de la resolución DIAN de producción.'),
+            { code: 'TECHNICAL_KEY_MISSING' },
+          )
+        }
+      }
 
       reserved = assertAndNextConsecutivo(cfg)
       await client.query(
@@ -1036,17 +1223,7 @@ export async function emitirFacturaElectronica({
         number: reserved.numero,
         note: notes,
         resolution,
-        company: {
-          id: cfg.alanube_company_id,
-          email: String(cfg.email || customer.companyEmail || process.env.ALANUBE_COMPANY_EMAIL || '').trim() ||
-            'facturacion@mihistoriadental.com',
-          address: {
-            address: 'Cra. 13 #12-12',
-            city: '11001',
-            department: '11',
-            country: 'CO',
-          },
-        },
+        company: buildAlanubeInvoiceCompany(cfg),
         customer: buildAlanubeCustomer(customer),
         items: mapped.items,
         payments: [
@@ -1066,11 +1243,11 @@ export async function emitirFacturaElectronica({
         `INSERT INTO facturas_electronicas (
             id, clinica_id, paciente_id, historia_clinica_id, recibo_caja_id,
             prefijo, numero, estado, subtotal, total_iva, total,
-            rips_cuv, payload_enviado, created_at, updated_at
+            rips_cuv, payload_enviado, ambiente, created_at, updated_at
           ) VALUES (
             $1::uuid, $2::uuid, $3::uuid, $4::uuid, $5::uuid,
             $6::text, $7::int, 'PENDING', $8::numeric, $9::numeric, $10::numeric,
-            $11::text, $12::jsonb, NOW(), NOW()
+            $11::text, $12::jsonb, $13::text, NOW(), NOW()
           )`,
         [
           facturaId,
@@ -1085,6 +1262,7 @@ export async function emitirFacturaElectronica({
           mapped.total,
           ripsCuv || null,
           JSON.stringify(payload),
+          alanubeEnvActual(),
         ],
       )
 
@@ -1276,6 +1454,10 @@ export async function listarFacturas(clinicaId, { pacienteId, estado, limit = 50
   return withPgClientInteractive(async (client) => {
     const params = [String(clinicaId)]
     let sql = `SELECT * FROM facturas_electronicas WHERE clinica_id::text = $1::text`
+    if (esAmbienteProduccion()) {
+      sql += ` AND COALESCE(ambiente, '') <> 'sandbox'
+               AND UPPER(BTRIM(COALESCE(prefijo, ''))) <> 'SETP'`
+    }
     if (pacienteId) {
       params.push(String(pacienteId))
       sql += ` AND paciente_id::text = $${params.length}::text`
