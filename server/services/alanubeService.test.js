@@ -197,6 +197,11 @@ test('migración SQL define tablas, UNIQUE y checks', async () => {
   assert.match(sql, /idx_facturas_electronicas_paciente_id/)
   assert.match(sql, /idx_facturas_electronicas_estado/)
   assert.match(sql, /company_status IN \('PENDING', 'ACTIVE', 'SUSPENDED'\)/)
+  assert.match(sql, /direccion_fiscal/)
+  assert.match(sql, /departamento_codigo/)
+  assert.match(sql, /ciudad_codigo/)
+  assert.match(sql, /email_fiscal/)
+  assert.match(sql, /ciiu/)
   assert.match(sql, /zip_url/)
   assert.match(sql, /attached_document_url/)
   assert.doesNotMatch(sql, /REFERENCES historias_clinicas/)
@@ -253,6 +258,30 @@ test('webhook COL valida header fijo x-api-key', () => {
   else process.env.ALANUBE_WEBHOOK_SECRET = prevSecret
   if (prevValue == null) delete process.env.ALANUBE_WEBHOOK_HEADER_VALUE
   else process.env.ALANUBE_WEBHOOK_HEADER_VALUE = prevValue
+})
+
+test('persona natural puede registrar compañía sin DV explícito y con datos fiscales', () => {
+  const payload = mapCompanyPayloadFromConfig({
+    nit: '79904620',
+    dv: '',
+    razon_social: 'Mauricio Soto Ruiz',
+    tipo_persona: 'NATURAL',
+    regimen_tributario: 'ORDINARIO',
+    direccion_fiscal: 'Calle 10 # 20-30',
+    departamento_codigo: '11',
+    ciudad_codigo: '11001',
+    pais: 'CO',
+    email_fiscal: 'factura@clinica.test',
+    telefono: '3001234567',
+    ciiu: '8621',
+  })
+  assert.equal(payload.organizationType, 2)
+  assert.equal(payload.identificationType, '13')
+  assert.equal(payload.dv.length, 1)
+  assert.equal(payload.address.address, 'Calle 10 # 20-30')
+  assert.equal(payload.address.city, '11001')
+  assert.equal(payload.email, 'factura@clinica.test')
+  assert.deepEqual(payload.economicActivities, ['8621'])
 })
 
 test('companies payload incluye webhooks COL con header fijo', () => {

@@ -23,6 +23,25 @@ export type AlanubeConfig = {
   fecha_hasta?: string | null
   consecutivo_actual?: number
   servicios_salud_excluidos_iva?: boolean
+  direccion_fiscal?: string | null
+  departamento_codigo?: string | null
+  ciudad_codigo?: string | null
+  pais?: string | null
+  email_fiscal?: string | null
+  telefono?: string | null
+  ciiu?: string | null
+}
+
+export type AlanubeClinicOption = {
+  id: string
+  nombre: string
+}
+
+export type AlanubeConfigResponse = {
+  config: AlanubeConfig | null
+  clinica_id?: string
+  clinicas?: AlanubeClinicOption[]
+  requiere_selector?: boolean
 }
 
 export type AlanubeFactura = {
@@ -92,13 +111,19 @@ async function authFetch<T>(url: string, init?: RequestInit): Promise<ApiEnvelop
   return payload
 }
 
-export async function fetchAlanubeConfig(): Promise<AlanubeConfig | null> {
-  const payload = await authFetch<{ config: AlanubeConfig | null }>('/api/alanube/config')
-  return payload.config ?? null
+export async function fetchAlanubeConfig(clinicaId?: string): Promise<AlanubeConfigResponse> {
+  const qs = clinicaId ? `?clinicaId=${encodeURIComponent(clinicaId)}` : ''
+  const payload = await authFetch<AlanubeConfigResponse>(`/api/alanube/config${qs}`)
+  return {
+    config: payload.config ?? null,
+    clinica_id: payload.clinica_id,
+    clinicas: payload.clinicas || [],
+    requiere_selector: payload.requiere_selector === true,
+  }
 }
 
 export async function saveAlanubeConfig(body: Partial<AlanubeConfig> & Record<string, unknown>) {
-  return authFetch<{ config: AlanubeConfig }>('/api/alanube/config', {
+  return authFetch<{ config: AlanubeConfig; clinica_id?: string }>('/api/alanube/config', {
     method: 'PUT',
     body: JSON.stringify(body),
   })

@@ -1,10 +1,11 @@
 /**
- * Rutas Alanube Colombia (reseller COL v1).
+ * Rutas del emisor electrónico DIAN (COL v1).
  * Montaje: app.use('/api/alanube', alanubeRoutes)
  */
 import { Router } from 'express'
 import { verificarToken } from '../middleware/tenantAuth.middleware.js'
 import { exigirPermiso, esTitularDeClinica, esSuperAdminSesion } from '../middleware/exigirPermiso.js'
+import { resolveAlanubeClinicContext } from '../services/alanubeClinicaResolve.js'
 import {
   consultarAdquiriente,
   emitirFacturaElectronica,
@@ -19,18 +20,9 @@ import {
 
 const router = Router()
 
-function clinicaFromReq(req) {
-  if (req.user?.is_superadmin) {
-    return String(
-      req.body?.clinicaId ||
-        req.body?.clinica_id ||
-        req.query?.clinicaId ||
-        req.query?.clinica_id ||
-        req.headers['x-clinic-id'] ||
-        '',
-    ).trim()
-  }
-  return String(req.user?.clinica_id || req.user?.clinicId || req.user?.id || '').trim()
+async function clinicaFromReq(req) {
+  const resolved = await resolveAlanubeClinicContext(req)
+  return resolved
 }
 
 function sendError(res, error) {
@@ -38,7 +30,7 @@ function sendError(res, error) {
   return res.status(status).json({
     success: false,
     ok: false,
-    error: error?.message || 'Error Alanube',
+    error: error?.message || 'No se pudo completar la operación del emisor electrónico DIAN.',
     code: error?.code || undefined,
   })
 }
@@ -60,35 +52,40 @@ router.use(verificarToken)
 
 router.get('/config', exigirPermiso(['TITULAR', 'COLABORADOR_ADMIN', 'admin', 'odontologo']), async (req, res, next) => {
   try {
-    const clinicaId = clinicaFromReq(req)
-    if (!clinicaId) {
-      return res.status(400).json({ success: false, ok: false, error: 'No se pudo resolver clinica_id.' })
-    }
-    if (!esSuperAdminSesion(req.user) && !esTitularDeClinica(req.user) && req.user?.rol !== 'COLABORADOR_ADMIN') {
-      // Lectura: permitir también al dueño legado (exigirPermiso ya cubre TITULAR).
-    }
-    const config = await getConfiguracion(clinicaId)
-    return res.json({ success: true, ok: true, config })
+    const resolved = await clinicaFromReq(req)
+    const config = await getConfiguracion(resolved.clinicaId)
+    return res.json({
+      success: true,
+      ok: true,
+      config,
+      clinica_id: resolved.clinicaId,
+      clinicas: resolved.clinicas,
+      requiere_selector: resolved.requiereSelector,
+    })
   } catch (error) {
-    return next(error)
+    return sendError(res, error)
   }
 })
 
 router.put('/config', exigirPermiso(['TITULAR', 'COLABORADOR_ADMIN', 'admin']), async (req, res, next) => {
   try {
-    const clinicaId = clinicaFromReq(req)
-    if (!clinicaId) {
-      return res.status(400).json({ success: false, ok: false, error: 'No se pudo resolver clinica_id.' })
-    }
     if (!esSuperAdminSesion(req.user) && !esTitularDeClinica(req.user) && req.user?.rol !== 'COLABORADOR_ADMIN') {
       return res.status(403).json({
         success: false,
         ok: false,
-        error: 'Solo el titular/admin de la clínica puede configurar Alanube.',
+        error: 'Solo el titular o administrador de la clínica puede configurar el emisor electrónico DIAN.',
       })
     }
-    const result = await guardarConfiguracionYRegistrarEmpresa(clinicaId, req.body || {})
-    return res.json({ success: true, ok: true, ...result })
+    const resolved = await clinicaFromReq(req)
+    const result = await guardarConfiguracionYRegistrarEmpresa(resolved.clinicaId, req.body || {})
+    return res.json({
+      success: true,
+      ok: true,
+      ...result,
+      clinica_id: resolved.clinicaId,
+      clinicas: resolved.clinicas,
+      requiere_selector: resolved.requiereSelector,
+    })
   } catch (error) {
     return sendError(res, error)
   }
@@ -107,10 +104,10 @@ router.get('/adquiriente', async (req, res, next) => {
 
 router.post('/facturas', async (req, res, next) => {
   try {
-    const clinicaId = clinicaFromReq(req)
+    const resolved = await clinicaFromReq(req)
     const body = req.body || {}
     const result = await emitirFacturaElectronica({
-      clinicaId,
+      clinicaId: resolved.clinicaId,
       usuarioId: req.user?.id,
       pacienteId: body.pacienteId || body.paciente_id,
       historiaClinicaId: body.historiaClinicaId || body.historia_clinica_id || null,
@@ -129,22 +126,22 @@ router.post('/facturas', async (req, res, next) => {
 
 router.get('/facturas', async (req, res, next) => {
   try {
-    const clinicaId = clinicaFromReq(req)
-    const facturas = await listarFacturas(clinicaId, {
+    const resolved = await clinicaFromReq(req)
+    const facturas = await listarFacturas(resolved.clinicaId, {
       pacienteId: req.query.pacienteId || req.query.paciente_id,
       estado: req.query.estado,
       limit: req.query.limit,
     })
     return res.json({ success: true, ok: true, facturas })
   } catch (error) {
-    return next(error)
+    return sendError(res, error)
   }
 })
 
 router.post('/facturas/:id/sincronizar', async (req, res, next) => {
   try {
-    const clinicaId = clinicaFromReq(req)
-    const factura = await sincronizarFactura(clinicaId, req.params.id)
+    const resolved = await clinicaFromReq(req)
+    const factura = await sincronizarFactura(resolved.clinicaId, req.params.id)
     return res.json({ success: true, ok: true, factura })
   } catch (error) {
     return sendError(res, error)
@@ -153,9 +150,9 @@ router.post('/facturas/:id/sincronizar', async (req, res, next) => {
 
 router.post('/facturas/:id/nota-credito', async (req, res, next) => {
   try {
-    const clinicaId = clinicaFromReq(req)
+    const resolved = await clinicaFromReq(req)
     const result = await emitirNotaCredito({
-      clinicaId,
+      clinicaId: resolved.clinicaId,
       facturaId: req.params.id,
       motivo: req.body?.motivo || req.body?.reason || '',
       items: req.body?.items || [],

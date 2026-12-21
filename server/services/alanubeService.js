@@ -8,6 +8,7 @@ import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { withPgClientInteractive } from './durableStore.js'
 import { splitSqlStatements } from './consultasRepository.js'
+import { computeNitDv } from '../../shared/nit.js'
 
 const DIR = dirname(fileURLToPath(import.meta.url))
 const MIGRATION_FILE = join(DIR, '../db/migrations/20261217120000_alanube_colombia_fe.sql')
@@ -517,16 +518,25 @@ export function shouldApplyWebhookUpdate(current, incoming) {
 
 export function mapCompanyPayloadFromConfig(configData) {
   const nit = String(configData.nit || '').replace(/\D/g, '')
-  const dv = String(configData.dv || '').replace(/\D/g, '').slice(0, 1)
+  let dv = String(configData.dv || '').replace(/\D/g, '').slice(0, 1)
   const tipo = String(configData.tipo_persona || 'JURIDICA').toUpperCase()
   const name = String(configData.razon_social || '').trim()
   if (name.length < 5) {
-    throw Object.assign(new Error('La razón social debe tener al menos 5 caracteres.'), {
-      code: 'VALIDATION',
-    })
+    throw Object.assign(
+      new Error(
+        tipo === 'NATURAL'
+          ? 'El nombre completo debe tener al menos 5 caracteres.'
+          : 'La razón social debe tener al menos 5 caracteres.',
+      ),
+      { code: 'VALIDATION' },
+    )
   }
-  if (!nit || !dv) {
-    throw Object.assign(new Error('NIT y DV son obligatorios.'), { code: 'VALIDATION' })
+  if (!nit) {
+    throw Object.assign(new Error('El NIT o la cédula del emisor es obligatorio.'), { code: 'VALIDATION' })
+  }
+  if (!dv && tipo === 'NATURAL') dv = String(computeNitDv(nit))
+  if (!dv) {
+    throw Object.assign(new Error('El DV es obligatorio para persona jurídica.'), { code: 'VALIDATION' })
   }
 
   const organizationType = tipo === 'NATURAL' ? 2 : 1
@@ -544,18 +554,19 @@ export function mapCompanyPayloadFromConfig(configData) {
     organizationType,
     identificationType,
     regimeCode,
-    email: String(configData.email || '').trim() || undefined,
-    phone: configData.phone || undefined,
+    email: String(configData.email_fiscal || configData.email || '').trim() || undefined,
+    phone: String(configData.telefono || configData.phone || '').trim() || undefined,
     address: configData.address || {
-      address: String(configData.addressLine || 'Cra. 13 #12-12').trim(),
-      city: String(configData.city || '11001'),
-      department: String(configData.department || '11'),
-      country: 'CO',
+      address: String(configData.direccion_fiscal || configData.addressLine || 'Cra. 13 #12-12').trim(),
+      city: String(configData.ciudad_codigo || configData.city || '11001').replace(/\D/g, '').slice(0, 5) || '11001',
+      department:
+        String(configData.departamento_codigo || configData.department || '11').replace(/\D/g, '').slice(0, 2) || '11',
+      country: String(configData.pais || 'CO').trim().toUpperCase().slice(0, 2) || 'CO',
     },
     economicActivities: Array.isArray(configData.economicActivities)
       ? configData.economicActivities
-      : configData.economicActivities
-        ? [String(configData.economicActivities)]
+      : configData.ciiu || configData.economicActivities
+        ? [String(configData.ciiu || configData.economicActivities).replace(/\D/g, '')]
         : ['8621'],
     webhooks: configData.webhooks || buildAlanubeCompanyWebhooks() || undefined,
   }
@@ -678,6 +689,13 @@ function rowConfig(row) {
     fecha_hasta: row.fecha_hasta,
     consecutivo_actual: Number(row.consecutivo_actual) || 0,
     servicios_salud_excluidos_iva: row.servicios_salud_excluidos_iva !== false,
+    direccion_fiscal: row.direccion_fiscal || null,
+    departamento_codigo: row.departamento_codigo || null,
+    ciudad_codigo: row.ciudad_codigo || null,
+    pais: row.pais || 'CO',
+    email_fiscal: row.email_fiscal || null,
+    telefono: row.telefono || null,
+    ciiu: row.ciiu || null,
     created_at: row.created_at,
     updated_at: row.updated_at,
   }
@@ -802,7 +820,7 @@ export async function guardarConfiguracionYRegistrarEmpresa(clinicaId, configDat
         alanubeCompanyId,
         companyStatus,
         String(configData.nit || '').replace(/\D/g, ''),
-        String(configData.dv || '').replace(/\D/g, '').slice(0, 1),
+        String(payload.dv || configData.dv || '').replace(/\D/g, '').slice(0, 1),
         String(configData.razon_social || '').trim(),
         tipo,
         regimen,
@@ -819,6 +837,13 @@ export async function guardarConfiguracionYRegistrarEmpresa(clinicaId, configDat
             : 0
           : Number(configData.consecutivo_actual) || 0,
         configData.servicios_salud_excluidos_iva !== false,
+        String(configData.direccion_fiscal || prev?.direccion_fiscal || '').trim() || null,
+        String(configData.departamento_codigo || prev?.departamento_codigo || '').replace(/\D/g, '').slice(0, 2) || null,
+        String(configData.ciudad_codigo || prev?.ciudad_codigo || '').replace(/\D/g, '').slice(0, 5) || null,
+        String(configData.pais || prev?.pais || 'CO').trim().toUpperCase().slice(0, 2) || 'CO',
+        String(configData.email_fiscal || configData.email || prev?.email_fiscal || '').trim() || null,
+        String(configData.telefono || prev?.telefono || '').trim() || null,
+        String(configData.ciiu || prev?.ciiu || '').replace(/\D/g, '').slice(0, 10) || null,
       ]
 
       const { rows } = await client.query(
@@ -826,12 +851,16 @@ export async function guardarConfiguracionYRegistrarEmpresa(clinicaId, configDat
             clinica_id, alanube_company_id, company_status, nit, dv, razon_social,
             tipo_persona, regimen_tributario, responsabilidad_fiscal, prefijo_fe,
             resolucion_numero, rango_desde, rango_hasta, fecha_desde, fecha_hasta,
-            consecutivo_actual, servicios_salud_excluidos_iva, updated_at
+            consecutivo_actual, servicios_salud_excluidos_iva,
+            direccion_fiscal, departamento_codigo, ciudad_codigo, pais,
+            email_fiscal, telefono, ciiu, updated_at
           ) VALUES (
             $1::uuid, $2::text, $3::text, $4::text, $5::text, $6::text,
             $7::text, $8::text, $9::text, $10::text,
             $11::text, $12::int, $13::int, $14::date, $15::date,
-            $16::int, $17::boolean, NOW()
+            $16::int, $17::boolean,
+            $18::text, $19::text, $20::text, $21::text,
+            $22::text, $23::text, $24::text, NOW()
           )
           ON CONFLICT (clinica_id) DO UPDATE SET
             alanube_company_id = EXCLUDED.alanube_company_id,
@@ -850,6 +879,13 @@ export async function guardarConfiguracionYRegistrarEmpresa(clinicaId, configDat
             fecha_hasta = EXCLUDED.fecha_hasta,
             consecutivo_actual = EXCLUDED.consecutivo_actual,
             servicios_salud_excluidos_iva = EXCLUDED.servicios_salud_excluidos_iva,
+            direccion_fiscal = COALESCE(EXCLUDED.direccion_fiscal, clinica_alanube_config.direccion_fiscal),
+            departamento_codigo = COALESCE(EXCLUDED.departamento_codigo, clinica_alanube_config.departamento_codigo),
+            ciudad_codigo = COALESCE(EXCLUDED.ciudad_codigo, clinica_alanube_config.ciudad_codigo),
+            pais = COALESCE(EXCLUDED.pais, clinica_alanube_config.pais),
+            email_fiscal = COALESCE(EXCLUDED.email_fiscal, clinica_alanube_config.email_fiscal),
+            telefono = COALESCE(EXCLUDED.telefono, clinica_alanube_config.telefono),
+            ciiu = COALESCE(EXCLUDED.ciiu, clinica_alanube_config.ciiu),
             updated_at = NOW()
           RETURNING *`,
         params,

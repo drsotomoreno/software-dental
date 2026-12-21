@@ -3,9 +3,17 @@ import { usePermisos } from '@/hooks/usePermisos'
 import {
   fetchAlanubeConfig,
   saveAlanubeConfig,
+  type AlanubeClinicOption,
   type AlanubeRegimen,
   type AlanubeTipoPersona,
 } from '@/services/alanubeApiService'
+import {
+  DEPARTAMENTOS_DANE,
+  dvObligatorio,
+  etiquetaEmisorDian,
+  etiquetaNombreEmisor,
+  formularioEmisorListo,
+} from '@/services/alanubeConfigForm.js'
 import { computeNitDv, extractNitDigits } from '@/utils/nit'
 
 type AlanubeFormState = {
@@ -23,7 +31,13 @@ type AlanubeFormState = {
   fecha_hasta: string
   consecutivo_actual: number
   servicios_salud_excluidos_iva: boolean
-  email: string
+  direccion_fiscal: string
+  departamento_codigo: string
+  ciudad_codigo: string
+  pais: string
+  email_fiscal: string
+  telefono: string
+  ciiu: string
 }
 
 const shell = {
@@ -37,6 +51,30 @@ const fieldClass =
 
 const labelClass = 'block text-sm font-medium text-slate-700'
 
+const emptyForm = (): AlanubeFormState => ({
+  nit: '',
+  dv: '',
+  razon_social: '',
+  tipo_persona: 'JURIDICA',
+  regimen_tributario: 'ORDINARIO',
+  responsabilidad_fiscal: 'O-13',
+  prefijo_fe: '',
+  resolucion_numero: '',
+  rango_desde: '',
+  rango_hasta: '',
+  fecha_desde: '',
+  fecha_hasta: '',
+  consecutivo_actual: 0,
+  servicios_salud_excluidos_iva: true,
+  direccion_fiscal: '',
+  departamento_codigo: '',
+  ciudad_codigo: '',
+  pais: 'CO',
+  email_fiscal: '',
+  telefono: '',
+  ciiu: '8621',
+})
+
 export function ConfiguracionAlanubeTab() {
   const { puedeConfigurarSedeYEquipo, esTitular } = usePermisos()
   const canEdit = puedeConfigurarSedeYEquipo || esTitular
@@ -46,23 +84,10 @@ export function ConfiguracionAlanubeTab() {
   const [message, setMessage] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [advanced, setAdvanced] = useState(false)
-  const [form, setForm] = useState<AlanubeFormState>({
-    nit: '',
-    dv: '',
-    razon_social: '',
-    tipo_persona: 'JURIDICA',
-    regimen_tributario: 'ORDINARIO',
-    responsabilidad_fiscal: 'O-13',
-    prefijo_fe: '',
-    resolucion_numero: '',
-    rango_desde: '',
-    rango_hasta: '',
-    fecha_desde: '',
-    fecha_hasta: '',
-    consecutivo_actual: 0,
-    servicios_salud_excluidos_iva: true,
-    email: '',
-  })
+  const [clinicaId, setClinicaId] = useState('')
+  const [clinicas, setClinicas] = useState<AlanubeClinicOption[]>([])
+  const [requiereSelector, setRequiereSelector] = useState(false)
+  const [form, setForm] = useState<AlanubeFormState>(emptyForm)
   const [companyMeta, setCompanyMeta] = useState<{
     alanube_company_id: string | null
     company_status: string
@@ -71,44 +96,59 @@ export function ConfiguracionAlanubeTab() {
     company_status: 'PENDING',
   })
 
-  useEffect(() => {
-    let cancelled = false
-    ;(async () => {
-      setLoading(true)
-      setError(null)
-      try {
-        const config = await fetchAlanubeConfig()
-        if (cancelled || !config) return
-        setForm((prev) => ({
-          ...prev,
-          nit: config.nit || '',
-          dv: config.dv || '',
-          razon_social: config.razon_social || '',
-          tipo_persona: config.tipo_persona || 'JURIDICA',
-          regimen_tributario: config.regimen_tributario || 'ORDINARIO',
-          responsabilidad_fiscal: config.responsabilidad_fiscal || 'O-13',
-          prefijo_fe: config.prefijo_fe || '',
-          resolucion_numero: config.resolucion_numero || '',
-          rango_desde: config.rango_desde ?? '',
-          rango_hasta: config.rango_hasta ?? '',
-          fecha_desde: config.fecha_desde ? String(config.fecha_desde).slice(0, 10) : '',
-          fecha_hasta: config.fecha_hasta ? String(config.fecha_hasta).slice(0, 10) : '',
-          consecutivo_actual: Number(config.consecutivo_actual) || 0,
-          servicios_salud_excluidos_iva: config.servicios_salud_excluidos_iva !== false,
-        }))
-        setCompanyMeta({
-          alanube_company_id: config.alanube_company_id || null,
-          company_status: config.company_status || 'PENDING',
-        })
-      } catch (err) {
-        if (!cancelled) setError(err instanceof Error ? err.message : 'No se pudo cargar Alanube.')
-      } finally {
-        if (!cancelled) setLoading(false)
-      }
-    })()
-    return () => {
-      cancelled = true
+  const applyConfig = (config: Awaited<ReturnType<typeof fetchAlanubeConfig>>['config']) => {
+    if (!config) {
+      setForm(emptyForm())
+      setCompanyMeta({ alanube_company_id: null, company_status: 'PENDING' })
+      return
     }
+    setForm({
+      nit: config.nit || '',
+      dv: config.dv || '',
+      razon_social: config.razon_social || '',
+      tipo_persona: config.tipo_persona || 'JURIDICA',
+      regimen_tributario: config.regimen_tributario || 'ORDINARIO',
+      responsabilidad_fiscal: config.responsabilidad_fiscal || 'O-13',
+      prefijo_fe: config.prefijo_fe || '',
+      resolucion_numero: config.resolucion_numero || '',
+      rango_desde: config.rango_desde ?? '',
+      rango_hasta: config.rango_hasta ?? '',
+      fecha_desde: config.fecha_desde ? String(config.fecha_desde).slice(0, 10) : '',
+      fecha_hasta: config.fecha_hasta ? String(config.fecha_hasta).slice(0, 10) : '',
+      consecutivo_actual: Number(config.consecutivo_actual) || 0,
+      servicios_salud_excluidos_iva: config.servicios_salud_excluidos_iva !== false,
+      direccion_fiscal: config.direccion_fiscal || '',
+      departamento_codigo: config.departamento_codigo || '',
+      ciudad_codigo: config.ciudad_codigo || '',
+      pais: config.pais || 'CO',
+      email_fiscal: config.email_fiscal || '',
+      telefono: config.telefono || '',
+      ciiu: config.ciiu || '8621',
+    })
+    setCompanyMeta({
+      alanube_company_id: config.alanube_company_id || null,
+      company_status: config.company_status || 'PENDING',
+    })
+  }
+
+  const loadConfig = async (selectedClinicId?: string) => {
+    setLoading(true)
+    setError(null)
+    try {
+      const payload = await fetchAlanubeConfig(selectedClinicId)
+      setClinicaId(payload.clinica_id || selectedClinicId || '')
+      setClinicas(payload.clinicas || [])
+      setRequiereSelector(payload.requiere_selector === true)
+      applyConfig(payload.config)
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'No se pudo cargar la configuración del emisor.')
+    } finally {
+      setLoading(false)
+    }
+  }
+
+  useEffect(() => {
+    void loadConfig()
   }, [])
 
   const setField = <K extends keyof AlanubeFormState>(key: K, value: AlanubeFormState[K]) => {
@@ -117,7 +157,12 @@ export function ConfiguracionAlanubeTab() {
       if (key === 'nit') {
         const digits = extractNitDigits(String(value))
         next.nit = digits
-        if (digits.length >= 5) next.dv = String(computeNitDv(digits))
+        if (digits.length >= 5 && dvObligatorio(next.tipo_persona)) {
+          next.dv = String(computeNitDv(digits))
+        }
+      }
+      if (key === 'tipo_persona' && !dvObligatorio(String(value)) && next.nit.length >= 5 && !next.dv) {
+        next.dv = ''
       }
       return next
     })
@@ -125,13 +170,14 @@ export function ConfiguracionAlanubeTab() {
 
   const onSubmit = async (event: FormEvent) => {
     event.preventDefault()
-    if (!canEdit) return
+    if (!canEdit || saving || !formularioEmisorListo(form)) return
     setSaving(true)
     setMessage(null)
     setError(null)
     try {
       const result = await saveAlanubeConfig({
         ...form,
+        clinicaId: clinicaId || undefined,
         rango_desde: form.rango_desde === '' ? null : Number(form.rango_desde),
         rango_hasta: form.rango_hasta === '' ? null : Number(form.rango_hasta),
         consecutivo_actual: Number(form.consecutivo_actual) || 0,
@@ -140,7 +186,8 @@ export function ConfiguracionAlanubeTab() {
         alanube_company_id: result.config?.alanube_company_id || null,
         company_status: result.config?.company_status || 'PENDING',
       })
-      setMessage('Configuración guardada y empresa registrada/actualizada en Alanube.')
+      if (result.clinica_id) setClinicaId(result.clinica_id)
+      setMessage('Configuración guardada y emisor electrónico DIAN registrado.')
     } catch (err) {
       setError(err instanceof Error ? err.message : 'No se pudo guardar la configuración.')
     } finally {
@@ -151,26 +198,49 @@ export function ConfiguracionAlanubeTab() {
   if (loading) {
     return (
       <div className="card" style={shell}>
-        <p className="text-slate-600">Cargando configuración Alanube…</p>
+        <p className="text-slate-600">Cargando configuración del emisor electrónico DIAN…</p>
       </div>
     )
   }
 
+  const puedeGuardar = canEdit && !saving && formularioEmisorListo(form) && Boolean(clinicaId)
+  const pideDv = dvObligatorio(form.tipo_persona)
+
   return (
     <section className="card space-y-4" style={shell}>
       <div>
-        <h2 className="text-lg font-semibold text-slate-900">Facturación electrónica DIAN (Alanube)</h2>
+        <h2 className="text-lg font-semibold text-slate-900">Facturación electrónica DIAN</h2>
         <p className="mt-1 text-base text-slate-600">
-          Configure NIT, régimen y resolución DIAN. El recibo de caja interno no se modifica.
+          Configure identificación, régimen y resolución DIAN. El recibo de caja interno no se modifica.
         </p>
       </div>
 
       <div className="rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-sm text-slate-700">
-        Empresa Alanube:{' '}
-        <strong>{companyMeta.alanube_company_id || 'sin registrar'}</strong>
-        {' · '}
-        Estado: <strong>{companyMeta.company_status}</strong>
+        Emisor electrónico DIAN:{' '}
+        <strong>{etiquetaEmisorDian(companyMeta.alanube_company_id, companyMeta.company_status)}</strong>
       </div>
+
+      {requiereSelector && clinicas.length > 1 ? (
+        <div>
+          <label className={labelClass}>Clínica activa</label>
+          <select
+            className={fieldClass}
+            value={clinicaId}
+            disabled={!canEdit}
+            onChange={(e) => {
+              const next = e.target.value
+              setClinicaId(next)
+              void loadConfig(next)
+            }}
+          >
+            {clinicas.map((clinica) => (
+              <option key={clinica.id} value={clinica.id}>
+                {clinica.nombre}
+              </option>
+            ))}
+          </select>
+        </div>
+      ) : null}
 
       {!canEdit ? (
         <p className="rounded-lg bg-amber-50 px-3 py-2 text-sm text-amber-800">
@@ -179,42 +249,6 @@ export function ConfiguracionAlanubeTab() {
       ) : null}
 
       <form onSubmit={onSubmit} className="space-y-4">
-        <div className="grid gap-4 sm:grid-cols-2">
-          <div>
-            <label className={labelClass}>NIT</label>
-            <input
-              className={fieldClass}
-              value={form.nit}
-              disabled={!canEdit}
-              onChange={(e) => setField('nit', e.target.value)}
-              required
-            />
-          </div>
-          <div>
-            <label className={labelClass}>DV</label>
-            <input
-              className={fieldClass}
-              value={form.dv}
-              disabled={!canEdit}
-              maxLength={1}
-              onChange={(e) => setField('dv', e.target.value.replace(/\D/g, '').slice(0, 1))}
-              required
-            />
-          </div>
-        </div>
-
-        <div>
-          <label className={labelClass}>Razón social</label>
-          <input
-            className={fieldClass}
-            value={form.razon_social}
-            disabled={!canEdit}
-            onChange={(e) => setField('razon_social', e.target.value)}
-            required
-            minLength={5}
-          />
-        </div>
-
         <div className="grid gap-4 sm:grid-cols-2">
           <div>
             <label className={labelClass}>Tipo de persona</label>
@@ -243,6 +277,42 @@ export function ConfiguracionAlanubeTab() {
           </div>
         </div>
 
+        <div className="grid gap-4 sm:grid-cols-2">
+          <div>
+            <label className={labelClass}>{form.tipo_persona === 'NATURAL' ? 'Cédula / NIT' : 'NIT'}</label>
+            <input
+              className={fieldClass}
+              value={form.nit}
+              disabled={!canEdit}
+              onChange={(e) => setField('nit', e.target.value)}
+              required
+            />
+          </div>
+          <div>
+            <label className={labelClass}>{pideDv ? 'DV' : 'DV (opcional)'}</label>
+            <input
+              className={fieldClass}
+              value={form.dv}
+              disabled={!canEdit}
+              maxLength={1}
+              onChange={(e) => setField('dv', e.target.value.replace(/\D/g, '').slice(0, 1))}
+              required={pideDv}
+            />
+          </div>
+        </div>
+
+        <div>
+          <label className={labelClass}>{etiquetaNombreEmisor(form.tipo_persona)}</label>
+          <input
+            className={fieldClass}
+            value={form.razon_social}
+            disabled={!canEdit}
+            onChange={(e) => setField('razon_social', e.target.value)}
+            required
+            minLength={5}
+          />
+        </div>
+
         <div>
           <label className={labelClass}>Responsabilidad fiscal (DIAN)</label>
           <input
@@ -252,6 +322,91 @@ export function ConfiguracionAlanubeTab() {
             onChange={(e) => setField('responsabilidad_fiscal', e.target.value)}
             placeholder="Ej. O-13;O-15"
           />
+        </div>
+
+        <div className="grid gap-4 sm:grid-cols-2">
+          <div>
+            <label className={labelClass}>Dirección fiscal</label>
+            <input
+              className={fieldClass}
+              value={form.direccion_fiscal}
+              disabled={!canEdit}
+              onChange={(e) => setField('direccion_fiscal', e.target.value)}
+              required
+            />
+          </div>
+          <div>
+            <label className={labelClass}>País</label>
+            <input
+              className={fieldClass}
+              value={form.pais}
+              disabled={!canEdit}
+              maxLength={2}
+              onChange={(e) => setField('pais', e.target.value.toUpperCase().slice(0, 2))}
+              required
+            />
+          </div>
+          <div>
+            <label className={labelClass}>Departamento</label>
+            <select
+              className={fieldClass}
+              value={form.departamento_codigo}
+              disabled={!canEdit}
+              onChange={(e) => setField('departamento_codigo', e.target.value)}
+              required
+            >
+              <option value="">Seleccione departamento</option>
+              {DEPARTAMENTOS_DANE.map(([codigo, nombre]) => (
+                <option key={codigo} value={codigo}>
+                  {codigo} · {nombre}
+                </option>
+              ))}
+            </select>
+          </div>
+          <div>
+            <label className={labelClass}>Ciudad / municipio (código DANE)</label>
+            <input
+              className={fieldClass}
+              value={form.ciudad_codigo}
+              disabled={!canEdit}
+              inputMode="numeric"
+              maxLength={5}
+              onChange={(e) => setField('ciudad_codigo', e.target.value.replace(/\D/g, '').slice(0, 5))}
+              placeholder="11001"
+              required
+            />
+          </div>
+          <div>
+            <label className={labelClass}>Correo electrónico fiscal</label>
+            <input
+              type="email"
+              className={fieldClass}
+              value={form.email_fiscal}
+              disabled={!canEdit}
+              onChange={(e) => setField('email_fiscal', e.target.value)}
+              required
+            />
+          </div>
+          <div>
+            <label className={labelClass}>Teléfono</label>
+            <input
+              className={fieldClass}
+              value={form.telefono}
+              disabled={!canEdit}
+              onChange={(e) => setField('telefono', e.target.value)}
+              required
+            />
+          </div>
+          <div>
+            <label className={labelClass}>Actividad económica (CIIU)</label>
+            <input
+              className={fieldClass}
+              value={form.ciiu}
+              disabled={!canEdit}
+              onChange={(e) => setField('ciiu', e.target.value.replace(/\D/g, '').slice(0, 10))}
+              required
+            />
+          </div>
         </div>
 
         <div className="grid gap-4 sm:grid-cols-2">
@@ -334,7 +489,7 @@ export function ConfiguracionAlanubeTab() {
                 className={fieldClass}
                 value={form.consecutivo_actual}
                 disabled={!canEdit}
-                onChange={(e) => setField('consecutivo_actual', e.target.value)}
+                onChange={(e) => setField('consecutivo_actual', Number(e.target.value) || 0)}
               />
             </div>
             <div className="flex items-end pb-2">
@@ -359,8 +514,8 @@ export function ConfiguracionAlanubeTab() {
         ) : null}
 
         {canEdit ? (
-          <button type="submit" className="btn-primary" disabled={saving}>
-            {saving ? 'Guardando…' : 'Guardar y registrar empresa en Alanube'}
+          <button type="submit" className="btn-primary" disabled={!puedeGuardar}>
+            {saving ? 'Guardando…' : 'Guardar y registrar emisor electrónico DIAN'}
           </button>
         ) : null}
       </form>

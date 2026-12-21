@@ -50,6 +50,14 @@ ALTER TABLE clinica_alanube_config ADD COLUMN IF NOT EXISTS consecutivo_actual I
 ALTER TABLE clinica_alanube_config ADD COLUMN IF NOT EXISTS servicios_salud_excluidos_iva BOOLEAN;
 ALTER TABLE clinica_alanube_config ADD COLUMN IF NOT EXISTS created_at TIMESTAMPTZ;
 ALTER TABLE clinica_alanube_config ADD COLUMN IF NOT EXISTS updated_at TIMESTAMPTZ;
+ALTER TABLE clinica_alanube_config ADD COLUMN IF NOT EXISTS direccion_fiscal TEXT;
+ALTER TABLE clinica_alanube_config ADD COLUMN IF NOT EXISTS departamento_codigo VARCHAR(2);
+ALTER TABLE clinica_alanube_config ADD COLUMN IF NOT EXISTS ciudad_codigo VARCHAR(5);
+ALTER TABLE clinica_alanube_config ADD COLUMN IF NOT EXISTS pais VARCHAR(2);
+ALTER TABLE clinica_alanube_config ADD COLUMN IF NOT EXISTS email_fiscal VARCHAR(255);
+ALTER TABLE clinica_alanube_config ADD COLUMN IF NOT EXISTS telefono VARCHAR(30);
+ALTER TABLE clinica_alanube_config ADD COLUMN IF NOT EXISTS ciiu VARCHAR(10);
+ALTER TABLE clinicas ADD COLUMN IF NOT EXISTS clinic_canonical_id VARCHAR(255);
 
 UPDATE clinica_alanube_config
    SET company_status = 'PENDING'
