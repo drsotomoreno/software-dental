@@ -556,7 +556,7 @@ export function normalizeRegimeCode(responsabilidad, regimen) {
 }
 
 export function assertDatosFiscalesEmisor(configData = {}) {
-  const tipo = String(configData.tipo_persona || 'JURIDICA').toUpperCase()
+  const tipo = String(configData.tipo_persona || '').toUpperCase()
   const direccion = String(configData.direccion_fiscal || configData.addressLine || configData.address?.address || '').trim()
   const departamento = String(
     configData.departamento_codigo || configData.department || configData.address?.department || '',
@@ -566,7 +566,7 @@ export function assertDatosFiscalesEmisor(configData = {}) {
   const ciudad = String(configData.ciudad_codigo || configData.city || configData.address?.city || '')
     .replace(/\D/g, '')
     .slice(0, 5)
-  const pais = String(configData.pais || configData.address?.country || 'CO').trim().toUpperCase().slice(0, 2)
+  const pais = String(configData.pais || configData.address?.country || '').trim().toUpperCase().slice(0, 2)
   const email = String(configData.email_fiscal || configData.email || '').trim()
   const telefono = String(configData.telefono || configData.phone || '').replace(/\D/g, '')
   const ciiu = String(
@@ -611,7 +611,10 @@ export function mapCompanyPayloadFromConfig(configData) {
   const nit = String(configData.nit || '').replace(/\D/g, '')
   const dvInformado = String(configData.dv || '').replace(/\D/g, '').slice(0, 1)
   let dv = dvInformado
-  const tipo = String(configData.tipo_persona || 'JURIDICA').toUpperCase()
+  const tipo = String(configData.tipo_persona || '').toUpperCase()
+  if (tipo !== 'NATURAL' && tipo !== 'JURIDICA') {
+    throw Object.assign(new Error('Seleccione el tipo de persona del emisor.'), { code: 'VALIDATION' })
+  }
   const name = String(configData.razon_social || '').trim()
   if (name.length < 5) {
     throw Object.assign(
@@ -801,7 +804,7 @@ function rowConfig(row) {
     direccion_fiscal: row.direccion_fiscal || null,
     departamento_codigo: row.departamento_codigo || null,
     ciudad_codigo: row.ciudad_codigo || null,
-    pais: row.pais || 'CO',
+    pais: row.pais || null,
     email_fiscal: row.email_fiscal || null,
     telefono: row.telefono || null,
     ciiu: row.ciiu || null,
@@ -868,10 +871,10 @@ export async function guardarConfiguracionYRegistrarEmpresa(clinicaId, configDat
     throw err
   }
 
-  const tipo = String(configData.tipo_persona || 'JURIDICA').toUpperCase()
+  const tipo = String(configData.tipo_persona || '').toUpperCase()
   const regimen = String(configData.regimen_tributario || 'ORDINARIO').toUpperCase()
-  if (tipo && !TIPO_PERSONA.has(tipo)) {
-    throw Object.assign(new Error('tipo_persona inválido.'), { code: 'VALIDATION' })
+  if (!TIPO_PERSONA.has(tipo)) {
+    throw Object.assign(new Error('Seleccione el tipo de persona del emisor.'), { code: 'VALIDATION' })
   }
   if (regimen && !REGIMENES.has(regimen)) {
     throw Object.assign(new Error('regimen_tributario inválido.'), { code: 'VALIDATION' })
@@ -985,7 +988,7 @@ export async function guardarConfiguracionYRegistrarEmpresa(clinicaId, configDat
         String(configData.direccion_fiscal || prev?.direccion_fiscal || '').trim() || null,
         String(configData.departamento_codigo || prev?.departamento_codigo || '').replace(/\D/g, '').slice(0, 2) || null,
         String(configData.ciudad_codigo || prev?.ciudad_codigo || '').replace(/\D/g, '').slice(0, 5) || null,
-        String(configData.pais || prev?.pais || 'CO').trim().toUpperCase().slice(0, 2) || 'CO',
+        String(configData.pais || prev?.pais || '').trim().toUpperCase().slice(0, 2) || null,
         String(configData.email_fiscal || configData.email || prev?.email_fiscal || '').trim() || null,
         String(configData.telefono || prev?.telefono || '').trim() || null,
         String(configData.ciiu || prev?.ciiu || '').replace(/\D/g, '').slice(0, 10) || null,

@@ -43,17 +43,20 @@ export function etiquetaEmisorDian(companyId, status) {
 }
 
 export function etiquetaNombreEmisor(tipoPersona) {
-  return String(tipoPersona || '').toUpperCase() === 'NATURAL'
-    ? 'Nombre completo (persona natural)'
-    : 'Razón social'
+  const tipo = String(tipoPersona || '').toUpperCase()
+  if (tipo === 'NATURAL') return 'Nombre completo (persona natural)'
+  if (tipo === 'JURIDICA') return 'Razón social'
+  return 'Nombre o razón social'
 }
 
 export function dvObligatorio(tipoPersona) {
-  return String(tipoPersona || '').toUpperCase() !== 'NATURAL'
+  return String(tipoPersona || '').toUpperCase() === 'JURIDICA'
 }
 
 export function camposObligatoriosFaltantes(form = {}) {
   const faltan = []
+  const tipo = String(form.tipo_persona || '').toUpperCase()
+  if (tipo !== 'NATURAL' && tipo !== 'JURIDICA') faltan.push('tipo_persona')
   if (!String(form.nit || '').trim()) faltan.push('nit')
   if (dvObligatorio(form.tipo_persona) && !String(form.dv || '').trim()) faltan.push('dv')
   if (String(form.razon_social || '').trim().length < 5) faltan.push('razon_social')
@@ -66,7 +69,7 @@ export function camposObligatoriosFaltantes(form = {}) {
   if (!/^\d{5}$/.test(ciudad) || (/^\d{2}$/.test(departamento) && !ciudad.startsWith(departamento))) {
     faltan.push('ciudad_codigo')
   }
-  if (!/^[A-Za-z]{2}$/.test(String(form.pais || 'CO').trim())) faltan.push('pais')
+  if (!/^[A-Za-z]{2}$/.test(String(form.pais || '').trim())) faltan.push('pais')
   if (!String(form.email_fiscal || '').includes('@')) faltan.push('email_fiscal')
   if (String(form.telefono || '').replace(/\D/g, '').length < 7) faltan.push('telefono')
   if (!/^\d{3,10}$/.test(String(form.ciiu || '').trim())) faltan.push('ciiu')

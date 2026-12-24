@@ -20,7 +20,7 @@ type AlanubeFormState = {
   nit: string
   dv: string
   razon_social: string
-  tipo_persona: AlanubeTipoPersona
+  tipo_persona: AlanubeTipoPersona | ''
   regimen_tributario: AlanubeRegimen
   responsabilidad_fiscal: string
   prefijo_fe: string
@@ -56,9 +56,9 @@ const emptyForm = (): AlanubeFormState => ({
   nit: '',
   dv: '',
   razon_social: '',
-  tipo_persona: 'JURIDICA',
+  tipo_persona: '',
   regimen_tributario: 'ORDINARIO',
-  responsabilidad_fiscal: 'O-13',
+  responsabilidad_fiscal: '',
   prefijo_fe: '',
   resolucion_numero: '',
   rango_desde: '',
@@ -70,10 +70,10 @@ const emptyForm = (): AlanubeFormState => ({
   direccion_fiscal: '',
   departamento_codigo: '',
   ciudad_codigo: '',
-  pais: 'CO',
+  pais: '',
   email_fiscal: '',
   telefono: '',
-  ciiu: '8621',
+  ciiu: '',
   technical_key: '',
 })
 
@@ -115,9 +115,9 @@ export function ConfiguracionAlanubeTab() {
       nit: config.nit || '',
       dv: config.dv || '',
       razon_social: config.razon_social || '',
-      tipo_persona: config.tipo_persona || 'JURIDICA',
+      tipo_persona: config.tipo_persona === 'NATURAL' || config.tipo_persona === 'JURIDICA' ? config.tipo_persona : '',
       regimen_tributario: config.regimen_tributario || 'ORDINARIO',
-      responsabilidad_fiscal: config.responsabilidad_fiscal || 'O-13',
+      responsabilidad_fiscal: config.responsabilidad_fiscal || '',
       prefijo_fe: config.prefijo_fe || '',
       resolucion_numero: config.resolucion_numero || '',
       rango_desde: config.rango_desde ?? '',
@@ -129,10 +129,10 @@ export function ConfiguracionAlanubeTab() {
       direccion_fiscal: config.direccion_fiscal || '',
       departamento_codigo: config.departamento_codigo || '',
       ciudad_codigo: config.ciudad_codigo || '',
-      pais: config.pais || 'CO',
+      pais: config.pais || '',
       email_fiscal: config.email_fiscal || '',
       telefono: config.telefono || '',
-      ciiu: config.ciiu || '8621',
+      ciiu: config.ciiu || '',
       technical_key: '',
     })
     setCompanyMeta({
@@ -285,8 +285,9 @@ export function ConfiguracionAlanubeTab() {
               className={fieldClass}
               value={form.tipo_persona}
               disabled={!canEdit}
-              onChange={(e) => setField('tipo_persona', e.target.value as AlanubeTipoPersona)}
+              onChange={(e) => setField('tipo_persona', e.target.value as AlanubeTipoPersona | '')}
             >
+              <option value="">Seleccione tipo de persona</option>
               <option value="JURIDICA">Jurídica</option>
               <option value="NATURAL">Natural</option>
             </select>
@@ -355,7 +356,7 @@ export function ConfiguracionAlanubeTab() {
             value={form.responsabilidad_fiscal}
             disabled={!canEdit}
             onChange={(e) => setField('responsabilidad_fiscal', e.target.value)}
-            placeholder="Ej. O-13;O-15"
+            placeholder="Ej. R-99-PN o según RUT"
           />
         </div>
 
@@ -378,6 +379,7 @@ export function ConfiguracionAlanubeTab() {
               disabled={!canEdit}
               maxLength={2}
               onChange={(e) => setField('pais', e.target.value.toUpperCase().slice(0, 2))}
+              placeholder="Ej. CO"
               required
             />
           </div>
@@ -407,7 +409,7 @@ export function ConfiguracionAlanubeTab() {
               inputMode="numeric"
               maxLength={5}
               onChange={(e) => setField('ciudad_codigo', e.target.value.replace(/\D/g, '').slice(0, 5))}
-              placeholder="11001"
+              placeholder="Código DANE de 5 dígitos"
               required
             />
           </div>
@@ -439,6 +441,7 @@ export function ConfiguracionAlanubeTab() {
               value={form.ciiu}
               disabled={!canEdit}
               onChange={(e) => setField('ciiu', e.target.value.replace(/\D/g, '').slice(0, 10))}
+              placeholder="Código CIIU según RUT"
               required
             />
           </div>
